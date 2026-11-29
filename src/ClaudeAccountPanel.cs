@@ -566,6 +566,7 @@ internal sealed class ClaudeAccountPanel : UserControl
         private readonly AccountText _detail = new(11.5f, AccountWeight.Regular, AccountUiTheme.Ink3);
         private readonly AccountText _relative = new(14, AccountWeight.SemiBold);
         private readonly AccountText _absolute = new(11.5f, AccountWeight.Regular, AccountUiTheme.Ink3);
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal ClaudeProfile Profile { get; set; }
         internal RowView? LastView { get; private set; }
         internal AccountButton Badge { get; }

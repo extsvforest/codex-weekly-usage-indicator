@@ -125,17 +125,18 @@ The choice is saved locally. Existing installations keep Korean; new installatio
 
 ## Requirements
 
-- Windows 10 or 11 and [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)
+- Windows 10 or 11 and [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)
 - Codex Desktop installed and signed in
 - Optional Claude support: a current native Claude Code for Windows with `/usage`, `auth` and `--safe-mode`
 - Optional WSL switching: a running WSL distribution with native Linux Codex CLI and supported file-based ChatGPT authentication
-- .NET 8 SDK only when building from source
+- .NET 10 SDK only when building from source
 
 ## Install from a release
 
-1. Download and extract the Windows zip from [Releases](https://github.com/extsvforest/codex-weekly-usage-indicator/releases).
-2. Review the included PowerShell scripts.
-3. Open a standalone Windows PowerShell window outside packaged apps such as Codex, change to the extracted directory, and run:
+1. Ensure the x64 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) is installed (e.g., `winget install Microsoft.DotNet.DesktopRuntime.10`).
+2. Download and extract the Windows zip from [Releases](https://github.com/extsvforest/codex-weekly-usage-indicator/releases).
+3. Review the included PowerShell scripts.
+4. Open a standalone Windows PowerShell window outside packaged apps such as Codex, change to the extracted directory, and run:
 
 ```powershell
 .\scripts\install.ps1
