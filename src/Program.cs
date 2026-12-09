@@ -12,6 +12,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // Taerim Studio OS headless JSON CLI and native transparent HUD sidecar mode.
+        if (TaerimSidecar.TryHandle(args, out var sidecarExit))
+            return sidecarExit;
         // A read-only planning command for the claude-session-sync skill: no window, no single-instance claim.
         if (args.Length > 0 && args[0].Equals(ClaudeSessionSync.CommandFlag, StringComparison.OrdinalIgnoreCase))
             return ClaudeSessionSync.RunCommand(args[1..]);
