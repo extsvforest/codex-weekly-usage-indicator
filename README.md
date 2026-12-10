@@ -20,7 +20,7 @@ Screenshots use synthetic accounts and usage. This is an unofficial community pr
 
 ## Widget
 
-The widget appears while Codex Desktop is running and hides when Codex exits or another app is fullscreen. Drag it to move; double-click to refresh; right-click for account management, display choices, language and other controls. Its hover details stay in place while you read and never take keyboard focus.
+The widget appears while Codex Desktop is running and hides when Codex exits, another app is fullscreen, or Taerim OS shows the same usage in its own HUD (one face on the taskbar is enough; the widget goes on with everything else, session lists included). Drag it to move; double-click to refresh; right-click for account management, display choices, language and other controls. Its hover details stay in place while you read and never take keyboard focus.
 
 Choose **Claude display → All models · weekly remaining / Fable · weekly remaining** to change the right-hand number. This changes the display immediately without requesting usage. A new installation starts with all-model weekly; existing installations keep Fable until you choose otherwise. If the selected limit is absent or has passed its reset, the number is **—**. It never silently substitutes another limit. Turning Claude off leaves a single Codex panel and stops Claude usage requests.
 
@@ -80,12 +80,13 @@ After the Claude app switches to another account, run `/claude-session-sync` in 
 
 It follows the newest change. For each session's name, pin and group, and for the list of groups and its order, the account where it was changed most recently wins, wherever that was. The widget notes each account's sidebar when Claude comes to that account and whenever you run this, so it can tell what changed in each account and when. Right after switching, running it makes this account look like the one you used last. An account you only passed through without running it overwrites nothing, and what you change here, before or after running it, stays here and reaches the others when you run it there.
 
-- The widget makes the plan, so it needs to be running. It reads titles from each account's session records, pins from the list the app's sidebar shows, and groups and their order from the app's own storage, and it remembers what the plan sets out to change, so a run that stops part way is finished next time rather than taken for your choice.
+- The widget makes the plan, so it needs to be running. It reads titles and pins from each account's session records (since Claude 18 a pin is kept there; ids still on the device's old pin list count too), and groups and their order from the app's own storage, and it remembers what the plan sets out to change, so a run that stops part way is finished next time rather than taken for your choice.
 - Groups out of place are renamed out of the way and made again at the end in order (the app adds new groups at the end and cannot reorder them); then sessions are moved, pinned and renamed, and groups left empty are deleted, including groups the account you follow no longer has. Deleting a group never deletes a session. A session the widget copied into another account brings over only what you chose there.
 - If a conversation still shows twice (an older state beside the newest), Claude archives the older one; you can bring it back from the app's archive. Nothing is deleted, and sessions only one account has stay as they are.
 - Archiving follows the newest change too. A conversation archived in another account and not used anywhere since is archived here; one you unarchived or went on with in another account after it was last archived comes back here first, and then takes the newest name, pin and group.
 - When it is done, Claude shows the accounts' pins and groups side by side and says why anything still differs. The app's tools cannot fold or unfold a group, so Claude names the groups to fold.
 - Pin order is left alone.
+- Claude 18 keeps pins in session records. Copies made before 1.10.5 carried their original's pin there, unseen until Claude 18 showed it; the first run in each account after updating unpins those and says so. What each account showed at its first look counts as nobody's change.
 
 The summary adds up the overall weekly balance of every Claude account at 100% per account, like the Codex total, with the soonest and the latest reset. The tab checks nothing when it opens: each account shows its last value with the time it was checked. **Check all** in the upper-right corner checks every signed-in account, up to three at a time, and an account's **↻** checks just that one. Manual and widget checks share a ten-minute interval for each account: an account checked within the last ten minutes reuses that observation instead of a new check, and temporary failures delay retries only for the affected account. An account that failed, needs a sign-in or shows a previous value withholds the total, which then reads as a partial balance. Accounts are not polled in the background. The **···** menu also provides account details, rename, sign in again, sign out and removal from the list. **Remove from list** keeps that profile's login files; use **Sign out** first if you want the official CLI to end its login.
 
@@ -125,17 +126,18 @@ The choice is saved locally. Existing installations keep Korean; new installatio
 
 ## Requirements
 
-- Windows 10 or 11 and [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)
+- Windows 10 or 11 and [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)
 - Codex Desktop installed and signed in
 - Optional Claude support: a current native Claude Code for Windows with `/usage`, `auth` and `--safe-mode`
 - Optional WSL switching: a running WSL distribution with native Linux Codex CLI and supported file-based ChatGPT authentication
-- .NET 8 SDK only when building from source
+- .NET 10 SDK only when building from source
 
 ## Install from a release
 
-1. Download and extract the Windows zip from [Releases](https://github.com/extsvforest/codex-weekly-usage-indicator/releases).
-2. Review the included PowerShell scripts.
-3. Open a standalone Windows PowerShell window outside packaged apps such as Codex, change to the extracted directory, and run:
+1. Ensure the x64 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) is installed (e.g., `winget install Microsoft.DotNet.DesktopRuntime.10`).
+2. Download and extract the Windows zip from [Releases](https://github.com/extsvforest/codex-weekly-usage-indicator/releases).
+3. Review the included PowerShell scripts.
+4. Open a standalone Windows PowerShell window outside packaged apps such as Codex, change to the extracted directory, and run:
 
 ```powershell
 .\scripts\install.ps1

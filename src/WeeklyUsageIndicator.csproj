@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -9,12 +9,15 @@
     <AssemblyName>WeeklyUsageIndicator</AssemblyName>
     <RootNamespace>WeeklyUsageIndicator</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.10.4</Version>
+    <Version>1.10.5</Version>
     <Deterministic>true</Deterministic>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.ComponentModel" />
+  </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Assets\Fonts\*.ttf" />
     <EmbeddedResource Include="Assets\Fonts\OFL.txt" />

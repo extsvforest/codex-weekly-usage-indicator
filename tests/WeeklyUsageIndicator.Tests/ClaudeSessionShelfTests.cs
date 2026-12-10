@@ -530,8 +530,9 @@ internal static class ClaudeSessionShelfTests
         var record = ClaudeSessionShelf.BuildRecord(source);
         Check(record["originCwd"]!.GetValue<string>() == @"C:\work" && record["title"]!.GetValue<string>() == "제목"
               && record["model"]!.GetValue<string>() == "claude-opus-5-5" && record["effort"]!.GetValue<string>() == "max"
-              && record["isStarred"]!.GetValue<bool>() && record["isArchived"]!.GetValue<bool>() == false,
-            "display, model and effort fields are carried to a new, unarchived record");
+              && record["isStarred"] is null && record["isArchived"]!.GetValue<bool>() == false,
+            "display, model and effort fields are carried to a new, unarchived record; the source's pin is not (Claude 18 "
+            + "shows a record's star as a pin, and a pin in one account is no choice made in another)");
         Check(record["priorCliSessionIds"] is JsonArray && record["rewindEdges"] is JsonArray && record["transcriptCuts"] is null,
             "non-empty lineage is carried so every claimed transcript stays protected");
         Check(record["adoptedFromOtherSurface"]!.GetValue<bool>() && record["enabledMcpTools"] is null && record["gitAnchors"] is null,

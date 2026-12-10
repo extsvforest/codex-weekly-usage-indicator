@@ -81,6 +81,8 @@ internal sealed class ClaudeSessionLayout
 {
     internal const string FileName = "session-layout.json";
     private const long MaxBytes = 32 * 1024 * 1024;
+    /// <summary>Marks a layout written since the app keeps pins in session records (see <see cref="ClaudeSidebarPins"/>).</summary>
+    internal const string PinsFromRecords = "records";
 
     /// <param name="LeftAt">When the app last left the account: what changed there after its last checkpoint was
     /// changed by then.</param>
@@ -172,6 +174,14 @@ internal sealed class ClaudeSessionLayout
     /// <summary>Per account, the groups it renamed, added or removed by hand, oldest first, the latest kept.</summary>
     internal Dictionary<string, List<GroupRenaming>> Renamings { get; } = new(StringComparer.Ordinal);
     internal const int MaxRenamings = 200;
+    /// <summary>The accounts whose next checkpoint takes the pins they show as they are, no one's change (see
+    /// <see cref="ClaudeSidebarPins"/>): every account once, when a layout from before the app kept pins in records is
+    /// read. Until then the pins they show are seen through, like the pin changes recorded before, which go then.</summary>
+    internal HashSet<string> PinsRebase { get; } = new(StringComparer.Ordinal);
+    /// <summary>Per account, the widget's copies whose star is the widget's own leftover: before 1.10.5 it copied a source's
+    /// <c>isStarred</c> into each copy, unseen until the app came to read record stars. The plan there unpins each, no
+    /// one's change, until it shows unpinned (see <see cref="ClaudeSessionSync.Leftovers"/>).</summary>
+    internal Dictionary<string, HashSet<string>> Unstar { get; } = new(StringComparer.Ordinal);
     /// <summary>Read from the first format, which kept per-pair agreements instead: its accounts carried over, and what
     /// its agreements tell as evidence.</summary>
     internal bool Upgraded { get; private set; }
@@ -199,8 +209,37 @@ internal sealed class ClaudeSessionLayout
     internal void Forget(string account)
     {
         Accounts.Remove(account); Checkpoints.Remove(account); Changed.Remove(account); GroupsChanged.Remove(account);
-        Pendings.Remove(account); Evidences.Remove(account); Renamings.Remove(account);
+        Pendings.Remove(account); Evidences.Remove(account); Renamings.Remove(account); PinsRebase.Remove(account);
+        Unstar.Remove(account);
         if (Active == account) Active = null;
+    }
+
+    /// <summary>Reading a layout from before the app kept pins in session records: the pin changes it recorded were read
+    /// from the device's pin list, which stopped telling the pins as the app switched (one recorded the user unpinning
+    /// eleven sessions that stayed pinned), so they go, with the pins plans set out to give; and every account's next
+    /// checkpoint takes the pins it shows as they are.</summary>
+    private void ForgetPinHistory()
+    {
+        foreach (var (account, changed) in Changed.ToArray())
+        {
+            foreach (var id in changed.Keys.ToArray())
+            {
+                var rest = changed[id] with { Pinned = null };
+                if (rest.IsEmpty) changed.Remove(id); else changed[id] = rest;
+            }
+            if (changed.Count == 0) Changed.Remove(account);
+        }
+        foreach (var account in Pendings.Keys.ToArray())
+        {
+            var pending = Pendings[account];
+            var sessions = new Dictionary<string, Target>(StringComparer.Ordinal);
+            foreach (var (id, target) in pending.Sessions)
+                if (target with { Pinned = null } is { } rest
+                    && (rest.Group is not null || rest.Title is not null || rest.Model is not null || rest.Effort is not null || rest.Mode is not null))
+                    sessions[id] = rest;
+            Pendings[account] = pending with { Sessions = sessions };
+        }
+        PinsRebase.UnionWith(Accounts.Keys);
     }
 
     /// <summary>The kept layout. <c>Exists</c> is false when there is none yet; <c>Layout</c> is null when one is there
@@ -280,8 +319,24 @@ internal sealed class ClaudeSessionLayout
                     }
                     layout.Evidences[owner] = entries;
                 }
+                if (!TryFlag(account["pinsRebase"], out var rebase)) return (null, true);
+                if (rebase) layout.PinsRebase.Add(owner);
+                if (account["unstar"] is { } unstarNode)
+                {
+                    if (unstarNode is not JsonArray ids) return (null, true);
+                    var due = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var item in ids)
+                    {
+                        if (item is not JsonValue value || !value.TryGetValue<string>(out var id)) return (null, true);
+                        due.Add(id);
+                    }
+                    if (due.Count > 0) layout.Unstar[owner] = due;
+                }
             }
             if (version == 1 && root["pairs"] is JsonObject pairs && ReadAgreements(pairs, layout) is false) return (null, true);
+            // A layout written since the app keeps pins in records says so; an older one forgets the pins it recorded.
+            if (!(root["pins"] is JsonValue pinsValue && pinsValue.TryGetValue<string>(out var pinsFrom) && pinsFrom == PinsFromRecords))
+                layout.ForgetPinHistory();
             if (layout.Active is { } current && !layout.Accounts.ContainsKey(current)) layout.Active = null;
             return (layout, true);
         }
@@ -575,9 +630,12 @@ internal sealed class ClaudeSessionLayout
                 }
                 entry["evidence"] = entries;
             }
+            if (PinsRebase.Contains(key)) entry["pinsRebase"] = true;
+            if (Unstar.TryGetValue(key, out var due) && due.Count > 0)
+                entry["unstar"] = new JsonArray(due.Order(StringComparer.Ordinal).Select(id => (JsonNode?)JsonValue.Create(id)).ToArray());
             accounts[key] = entry;
         }
-        var root = new JsonObject { ["version"] = 2, ["active"] = Active, ["accounts"] = accounts };
+        var root = new JsonObject { ["version"] = 2, ["pins"] = PinsFromRecords, ["active"] = Active, ["accounts"] = accounts };
         var path = Path.Combine(ledgerDirectory, FileName);
         var partial = path + ".partial";
         File.WriteAllText(partial, root.ToJsonString(new JsonSerializerOptions
@@ -622,21 +680,23 @@ internal sealed class ClaudeSessionLayout
 }
 
 /// <summary>
-/// The Code sidebar's pins as the app shows them. The web UI keeps one pin list for every account in IndexedDB, under
-/// the key <c>store:pin-state:dframe-starred-code</c> (a persisted store holding <c>{"state":{"starredIds":[…]}}</c>).
-/// Session records carry an <c>isStarred</c> copy that does not follow it: the app pushes pins into records but leaves
-/// stale ones behind, and an app update has rewritten records without their pins. Records are never read for pins.
+/// The device's pin list the Code sidebar adds to the pins session records hold. Until the claude.ai web build the app
+/// loaded on 2026-12-10, the sidebar read pins from this list alone: one list for every account in IndexedDB, under the
+/// key <c>store:pin-state:dframe-starred-code</c> (a persisted store holding <c>{"state":{"starredIds":[…]}}</c>), while
+/// the records' <c>isStarred</c> was a copy it pushed one way and left stale. Since then a record's <c>isStarred</c> is its
+/// pin (per account, what <c>list_sessions</c> and <c>set_pinned</c> use), and the sidebar moves what is left on this
+/// list into the records of the account it shows, emptying the list. So a pin is a record's star or an id on this list.
 /// </summary>
 internal static class ClaudeSidebarPins
 {
     internal const string StoreKey = "store:pin-state:dframe-starred-code";
     internal static readonly byte[] EncodedKey = EncodeStringKey(StoreKey);
 
-    /// <summary>The pinned session ids. Throws unless exactly one complete, familiar pin list is found; a log the app
-    /// is writing is retried.</summary>
+    /// <summary>The ids on the device's pin list: none when there is no IndexedDB or no list. Throws when the list cannot
+    /// be read for sure (unfamiliar, or more than one); a log the app is writing is retried.</summary>
     internal static IReadOnlySet<string> Read(string indexedDbDirectory)
     {
-        if (!Directory.Exists(indexedDbDirectory)) throw new DirectoryNotFoundException("No app IndexedDB.");
+        if (!Directory.Exists(indexedDbDirectory)) return new HashSet<string>(StringComparer.Ordinal);
         var store = new ClaudeLocalStorage(indexedDbDirectory);
         for (var attempt = 0; ; attempt++)
         {
@@ -644,9 +704,9 @@ internal static class ClaudeSidebarPins
             {
                 var (entries, clean) = store.ReadMatching(IsPinListRow, whileOpen: true);
                 if (!clean) throw new InvalidDataException("The app is writing its IndexedDB.");
+                if (entries.Count == 0) return new HashSet<string>(StringComparer.Ordinal);
                 // Deleting a database deletes its rows, so a second live list is unexpected.
-                if (entries is not [var entry])
-                    throw new InvalidDataException(entries.Count == 0 ? "No pin list." : "More than one pin list.");
+                if (entries is not [var entry]) throw new InvalidDataException("More than one pin list.");
                 return Parse(entry.Value);
             }
             catch (Exception exception) when (attempt < 2 && exception is IOException or InvalidDataException)
@@ -786,10 +846,11 @@ internal static class ClaudeSessionSync
     /// <param name="ArchiveSetAt">When the app last archived or unarchived it (<c>archiveSetAtMs</c>, Unix milliseconds;
     /// Claude 6.28899 sets it either way): for an archived record when it was archived, for a live one when it was brought
     /// back. 0 when the app did not record it.</param>
+    /// <param name="Starred">Its record stars it (<c>isStarred</c>), which is most of what <c>Pinned</c> says now.</param>
     internal sealed record Record(string SessionId, string? Title, bool Pinned, string? Cli, IReadOnlyList<string> Prior,
         long LastActivityAt, bool Branch = false, bool Renamed = false, string? Parent = null, bool Detached = false,
         DateTimeOffset? Written = null, string? Former = null, string? Model = null, string? Effort = null, string? Mode = null,
-        bool Scheduled = false, long ArchiveSetAt = 0);
+        bool Scheduled = false, long ArchiveSetAt = 0, bool Starred = false);
     internal sealed record Group(string Id, string Name, bool Collapsed = false);
     /// <param name="Groups">In sidebar order.</param>
     /// <param name="Nested">The sessions the app nests under another, each with the session at the top of its family, whose
@@ -1118,15 +1179,34 @@ internal static class ClaudeSessionSync
         // an older change could pass for the newest. Nothing is decided until every list reads whole.
         if (!listsWhole) warnings.Add("list_incomplete");
         return Compute(key, Label(key), mine.Records, currentLayout, others, kept, pinned is not null, lineage, warnings,
-            groupsKnown: !groupsUnread, currentCopyTitles: mine.CopyTitles, pinsLost: PinsLost(pinned, kept),
+            groupsKnown: !groupsUnread, currentCopyTitles: mine.CopyTitles,
             archived: mine.Archived, listsWhole: listsWhole, currentWrites: mine.Writes, now: now);
     }
 
-    /// <summary>The app's pin list, one for every account, holds no pin at all where a checkpoint showed some: it was
-    /// lost (an app update has wiped it) rather than emptied pin by pin. Emptied by hand in every account it looks the
-    /// same; that cannot be told apart.</summary>
-    private static bool PinsLost(IReadOnlySet<string>? pinned, ClaudeSessionLayout kept) =>
-        pinned is { Count: 0 } && kept.Checkpoints.Values.Any(checkpoint => checkpoint.Sessions.Values.Any(shown => shown.Pinned == true));
+    /// <summary>The widget's leftover stars in one list, found as its pins are first taken from records: copies it made
+    /// before 1.10.5 carried their source's <c>isStarred</c>, which the sidebar did not show before Claude 18 kept pins in
+    /// records. Pinning writes the record, so a starred copy is a leftover when nobody has written it since the widget did,
+    /// or when the last checkpoint showed it unpinned though its record, unwritten since, already held the star. That
+    /// checkpoint counts only if it showed one of this account's sessions pinned: the device's list still held this
+    /// account's pins then. One showing none may have been taken after the app moved them into records (Claude 18 does
+    /// so as it first comes to an account; 1.10.4 then read them all as unpinned), and tells nothing. A copy it showed
+    /// pinned is never a leftover.</summary>
+    internal static HashSet<string> Leftovers(IReadOnlyList<Record> records, ClaudeSessionLayout.Checkpoint? previous,
+        IReadOnlyDictionary<string, string?> copies, IReadOnlyDictionary<string, DateTimeOffset>? writes)
+    {
+        var leftovers = new HashSet<string>(StringComparer.Ordinal);
+        var listed = previous is not null && previous.Sessions.Values.Any(shown => shown.Pinned == true);
+        foreach (var record in records.Where(record => record.Starred && copies.ContainsKey(record.SessionId)))
+        {
+            var shown = previous?.Sessions.GetValueOrDefault(record.SessionId)?.Pinned;
+            if (shown == true) continue;
+            var untouched = writes?.GetValueOrDefault(record.SessionId) is { } wrote && record.Written is { } written
+                && written <= wrote + HandOverSlack;
+            var hidden = listed && shown == false && record.Written is { } at && at <= previous!.At + HandOverSlack;
+            if (untouched || hidden) leftovers.Add(record.SessionId);
+        }
+        return leftovers;
+    }
 
     /// <summary>Records the widget copied into an account's list, by session id, from its ledger. No ledger means no
     /// copies; one that cannot be read whole is null.</summary>
@@ -1216,13 +1296,12 @@ internal static class ClaudeSessionSync
     /// the newest) or this list could not be read whole: then no group changes.</param>
     /// <param name="currentCopyTitles">The widget's copies in this account's list, with the titles it wrote. The ledger
     /// that tells them is the one that tells the other accounts' copies.</param>
-    /// <param name="pinsLost">The pin list was lost: no pin counts as a change, and the newest changes bring them back.</param>
     /// <param name="currentWrites">The records here the widget wrote, with when it last did (see <see cref="LedgerWrites"/>).</param>
     /// <param name="now">What "used within <see cref="SettingsWindow"/>" counts from; the current time when not given.</param>
     internal static Plan Compute(string current, string? currentLabel, IReadOnlyList<Record> currentRecords,
         Layout? currentLayout, IReadOnlyList<Other> others, ClaudeSessionLayout kept, bool pinsKnown = true,
         Lineage? lineage = null, IReadOnlyList<string>? warnings = null, bool groupsKnown = true,
-        IReadOnlyDictionary<string, string?>? currentCopyTitles = null, bool pinsLost = false,
+        IReadOnlyDictionary<string, string?>? currentCopyTitles = null,
         IReadOnlyList<Record>? archived = null, bool listsWhole = true,
         IReadOnlyDictionary<string, DateTimeOffset>? currentWrites = null, DateTimeOffset? now = null)
     {
@@ -1261,8 +1340,10 @@ internal static class ClaudeSessionSync
         var pinPlan = pinsKnown && decidable;
         // Moves can unpin, so groups wait for readable pins too.
         var groups = pinPlan && currentLayout is not null && groupsKnown;
-        var pinsCount = pinsKnown && !pinsLost;
-        if (pinsKnown && pinsLost) notes.Add("pins_lost");
+        // An account whose pins have not been taken since the app keeps them in records shows them as no one's change.
+        bool PinsCount(string account) => pinsKnown && !kept.PinsRebase.Contains(account);
+        var pinsCount = PinsCount(current);
+        var unstar = kept.Unstar.GetValueOrDefault(current);
         var me = kept.Accounts.GetValueOrDefault(current);
         // This stay began when the app last came to this account (or, not known, after it last left it).
         var stayStart = me?.ArrivedAt ?? me?.LeftAt ?? DateTimeOffset.MinValue;
@@ -1282,7 +1363,7 @@ internal static class ClaudeSessionSync
         // The others ranked by when the app last left them, the latest first: the rank settles changes dated alike.
         var seen = others.OrderByDescending(other => other.LeftAt ?? DateTimeOffset.MinValue)
             .ThenBy(other => other.Account, StringComparer.Ordinal)
-            .Select((other, index) => Seen.Of(other, index + 1, kept, newest, lineage, pinsCount, copiesKnown))
+            .Select((other, index) => Seen.Of(other, index + 1, kept, newest, lineage, PinsCount(other.Account), copiesKnown))
             .ToArray();
         // A conversation archived elsewhere after anyone last talked in it goes, with its older states here; the rest is
         // planned. A list not read whole could hide where it is still live, so then none goes.
@@ -1306,6 +1387,8 @@ internal static class ClaudeSessionSync
             StringComparer.Ordinal);
         // Groups this stay filed sessions under: the group list keeps them.
         var filedHere = new HashSet<string>(StringComparer.Ordinal);
+        // The widget's leftover stars this plan unpins.
+        var leftovers = new HashSet<string>(StringComparer.Ordinal);
         var onlyHere = new List<Record>();
         foreach (var record in staying)
         {
@@ -1331,7 +1414,11 @@ internal static class ClaudeSessionSync
             if (group is { Value: { } filedUnder, By: var filer, At: var filedAt } && filer == current
                 && (filedAt == DateTimeOffset.MaxValue || filedAt > stayStart)) filedHere.Add(filedUnder);
             var groupNow = currentLayout is null ? (Known: false, Name: (string?)null) : GroupNameOf(currentLayout, record.SessionId, renamedHere);
-            targets[record.SessionId] = (pin ?? new(record.Pinned, DateTimeOffset.MinValue, null),
+            // A leftover star of the widget's (see ClaudeSessionLayout.Unstar) goes where no change says otherwise; its
+            // unpinning is no one's change.
+            var leftover = pinPlan && pin is null && record.Starred && unstar?.Contains(record.SessionId) == true;
+            if (leftover) leftovers.Add(record.SessionId);
+            targets[record.SessionId] = (pin ?? new(!leftover && record.Pinned, DateTimeOffset.MinValue, null),
                 group is { } chosen ? (true, chosen.Value) : groupNow, group);
             // A scheduled run keeps what its task set: nobody chose that for the session, and nobody goes back to such a run.
             if (!decidable || record.Scheduled || found.Any(side => side.Matches[record.SessionId].Scheduled)) continue;
@@ -1512,6 +1599,7 @@ internal static class ClaudeSessionSync
                         Label(target.Pin.By == current ? null : target.Pin.By)));
             }
         var pinning = pins.Select(pin => pin.Session).ToHashSet(StringComparer.Ordinal);
+        if (leftovers.Overlaps(pinning)) notes.Add("copied_pins");
         // A model, effort or mode differing from what the record has is set with the app's tools (none differs; unknown,
         // a session in plan mode, is left alone), the most recently used conversation first. The calling session cannot
         // change its own model or effort: those it is told instead, and they are not set out as in progress.
@@ -2064,7 +2152,7 @@ internal static class ClaudeSessionSync
     /// <summary>The same from a snapshot already read.</summary>
     internal static bool Checkpoint(ClaudeSessionLayout layout, Snapshot snapshot, string account, DateTimeOffset now)
     {
-        if (!snapshot.Lists.TryGetValue(account, out var listing) || snapshot.Pinned is not { } pinned
+        if (!snapshot.Lists.TryGetValue(account, out var listing) || snapshot.Pinned is null
             || listing.CopyTitles is not { } copyTitles || LayoutOf(snapshot.Sidebar, account, missingIsEmpty: true) is not { } groups)
             return false;
         // A record that could not be read now would look gone, and its changes would be forgotten.
@@ -2091,7 +2179,10 @@ internal static class ClaudeSessionSync
         var previous = layout.Checkpoints.GetValueOrDefault(account);
         var thisStay = previous is not null && previous.Stay == stay;
         var at = thisStay ? now : unseenStart ?? known?.LeftAt ?? DateTimeOffset.MinValue;
-        var pinsCount = !PinsLost(pinned, layout);
+        // The first look since the app keeps pins in records takes the pins the account shows as they are (see
+        // ClaudeSessionLayout.PinsRebase), and finds the widget's leftover stars there.
+        var rebase = layout.PinsRebase.Contains(account);
+        var pinsCount = !rebase;
         var pending = layout.Pendings.GetValueOrDefault(account);
         // At the first look in the stay the app is in, what the app wrote since it came shows this stay's choices.
         var observed = Observe(new(records, groups, pinsCount, copyTitles, Writes: listing.Writes), previous, at, pending,
@@ -2123,14 +2214,20 @@ internal static class ClaudeSessionSync
             foreach (var (from, to) in order.Renamed) renamings[from] = to;
             layout.GroupsChanged[account] = order with { Renamed = renamings };
         }
-        // The checkpoint takes what the account shows, a pin the plan's move undid included (the plan pins it again);
-        // only a lost pin list keeps the pins it had.
+        // The checkpoint takes what the account shows, a pin the plan's move undid included (the plan pins it again).
         var sessions = new Dictionary<string, ClaudeSessionLayout.Shown>(StringComparer.Ordinal);
-        foreach (var record in records)
+        foreach (var record in records) sessions[record.SessionId] = ShownOf(record, groups, true, copyTitles, pending?.Renamed);
+        if (rebase)
         {
-            var shownNow = ShownOf(record, groups, pinsCount, copyTitles, pending?.Renamed);
-            sessions[record.SessionId] = pinsCount ? shownNow
-                : shownNow with { Pinned = previous?.Sessions.GetValueOrDefault(record.SessionId)?.Pinned };
+            layout.PinsRebase.Remove(account);
+            var leftovers = Leftovers(records, previous, copyTitles, listing.Writes);
+            if (leftovers.Count > 0) layout.Unstar[account] = leftovers; else layout.Unstar.Remove(account);
+        }
+        else if (layout.Unstar.TryGetValue(account, out var due))
+        {
+            // A leftover star no longer shown (unpinned by a plan or by hand), or whose record is gone, is done.
+            due.IntersectWith(records.Where(record => record.Starred).Select(record => record.SessionId));
+            if (due.Count == 0) layout.Unstar.Remove(account);
         }
         // The checkpoint keeps the groups not aside; mid-move it keeps the list it had, with what was done by hand since
         // (renamed, added, removed), so each edit is seen once.
@@ -2794,7 +2891,8 @@ internal static class ClaudeSessionSync
             .FirstOrDefault(path => string.Equals(Path.GetFileName(path), org, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>The unarchived records of one list; <c>Pinned</c> comes from the app's pin list when given.</summary>
+    /// <summary>The unarchived records of one list; <c>Pinned</c> is the record's own star or the device's pin list
+    /// when given.</summary>
     internal static IReadOnlyList<Record> ReadRecords(string directory, IReadOnlySet<string>? pinned = null) =>
         ReadRecords(directory, pinned, out _);
 
@@ -2831,7 +2929,10 @@ internal static class ClaudeSessionSync
                 foreach (var node in ids)
                     if (node is JsonValue value && value.TryGetValue<string>(out var id)) prior.Add(id.ToLowerInvariant());
             var sessionId = Path.GetFileNameWithoutExtension(path);
-            (isShelved ? shelved : records).Add(new(sessionId, Text(record, "title"), pinned?.Contains(sessionId) == true,
+            // The app's sidebar pins a session its record stars, and also one still on the device's pin list it has not
+            // moved into the record yet (see ClaudeSidebarPins).
+            var starred = Flag(record, "isStarred");
+            (isShelved ? shelved : records).Add(new(sessionId, Text(record, "title"), starred || pinned?.Contains(sessionId) == true,
                 Text(record, "cliSessionId")?.ToLowerInvariant(), prior,
                 record["lastActivityAt"] is JsonValue at && at.TryGetValue<long>(out var activity) ? activity : 0,
                 Branch: !string.IsNullOrEmpty(Text(record, "forkedFromSessionId")) || record["spawnedFrom"] is JsonObject,
@@ -2841,7 +2942,7 @@ internal static class ClaudeSessionSync
                 Mode: ModeOf(record),
                 Scheduled: !string.IsNullOrEmpty(Text(record, "scheduledTaskId")) && !Flag(record, "scheduledRunContinued"),
                 ArchiveSetAt: record["archiveSetAtMs"] is JsonValue setAt && setAt.TryGetValue<long>(out var archiveSetAt)
-                    && archiveSetAt > 0 ? archiveSetAt : 0));
+                    && archiveSetAt > 0 ? archiveSetAt : 0, Starred: starred));
         }
         return records;
     }

@@ -14,6 +14,39 @@ if (-not (Test-Path -LiteralPath $sourceExecutable -PathType Leaf)) {
     throw "Build output not found: $sourceExecutable. Download a release or run .\scripts\build.ps1 first."
 }
 
+$dotnetRoots = @()
+if ($env:DOTNET_ROOT) { $dotnetRoots += $env:DOTNET_ROOT }
+try {
+    $regInstall = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\dotnet\Setup\InstalledVersions\x64' -Name 'InstallLocation' -ErrorAction SilentlyContinue).InstallLocation
+    if ($regInstall) { $dotnetRoots += $regInstall }
+} catch { }
+$programFiles64 = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+if ($programFiles64) { $dotnetRoots += (Join-Path $programFiles64 'dotnet') }
+
+$hasDesktop10 = $false
+foreach ($dotnetRoot in ($dotnetRoots | Where-Object { $_ } | Select-Object -Unique)) {
+    $sharedDesktopDir = Join-Path $dotnetRoot 'shared\Microsoft.WindowsDesktop.App'
+    if (Test-Path -LiteralPath $sharedDesktopDir -PathType Container) {
+        if (Get-ChildItem -LiteralPath $sharedDesktopDir -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^10\.\d+\.\d+$' }) {
+            $hasDesktop10 = $true
+            break
+        }
+    }
+}
+if (-not $hasDesktop10) {
+    try {
+        $dotnetExe = (Get-Command 'dotnet' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+        if ($dotnetExe) {
+            $runtimes = & $dotnetExe --list-runtimes 2>$null
+            $hasDesktop10 = [bool]($runtimes | Where-Object { $_ -match '^Microsoft\.WindowsDesktop\.App\s+10\.\d+\.\d+\s' })
+        }
+    } catch { }
+}
+if (-not $hasDesktop10) {
+    throw "Required x64 .NET 10 Desktop Runtime (Microsoft.WindowsDesktop.App 10.x GA) was not found. Install it first (e.g., 'winget install Microsoft.DotNet.DesktopRuntime.10') before running install.ps1."
+}
+
 New-Item -ItemType Directory -Path $installDirectory -Force | Out-Null
 Assert-WidgetInstallPath -Path $installDirectory
 

@@ -20,9 +20,12 @@ internal abstract class AccountSummaryStrip : UserControl
     { UnitColor = AccountUiTheme.Ink2, UnitTrail = 3, WordFont = AccountUiTheme.Type(18, AccountWeight.SemiBold), WordColor = AccountUiTheme.Ink2 };
     protected readonly AccountText NextSub = new(12, AccountWeight.Regular, AccountUiTheme.Ink3);
     protected readonly AccountText Latest = new(11.5f, AccountWeight.Regular, AccountUiTheme.Ink3);
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal string CheckedAtText { get; private protected set; } = "";
     /// <summary>The newest reading on this tab, for the top bar.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal DateTimeOffset? LatestObservation { get; private protected set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal (int Done, int Total)? Progress { get; private protected set; }
     internal event EventHandler? SummaryChanged;
 

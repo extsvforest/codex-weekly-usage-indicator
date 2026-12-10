@@ -130,7 +130,9 @@ internal sealed class UsageToolTip : IDisposable
     private sealed class HoverWindow : Form
     {
         private readonly UsageToolTip _renderer;
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal string Content { get; set; } = "";
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal float ContentScale { get; set; }
         internal HoverWindow(UsageToolTip renderer)
         {

@@ -563,7 +563,10 @@ internal sealed class UsageIndicatorForm : Form
             _pollTimer.Start();
         }
 
-        if (NativeWindow.IsForegroundWindowFullscreen(Handle))
+        // Taerim OS shows this usage in a HUD of its own, and one face on the taskbar is enough: the widget steps aside
+        // while that one is up and goes on with everything else, sessions included (the user had turned the widget off
+        // over the double, 2026-12-10).
+        if (NativeWindow.IsForegroundWindowFullscreen(Handle) || NativeWindow.IsTaerimHudShowing())
         {
             if (Visible) Hide();
             return;
@@ -1273,6 +1276,20 @@ internal static class NativeWindow
         }
     }
 
+    /// <summary>The title of Taerim OS's usage HUD (its <c>--taerim-sidecar</c> window).</summary>
+    internal const string TaerimHudTitle = "태림 스튜디오 사용량 인디케이터";
+
+    /// <summary>Taerim OS's usage HUD is on screen: a visible window with its title, of another process.</summary>
+    public static bool IsTaerimHudShowing()
+    {
+        var own = (uint)Environment.ProcessId;
+        var window = IntPtr.Zero;
+        while ((window = FindWindowEx(IntPtr.Zero, window, null, TaerimHudTitle)) != IntPtr.Zero)
+            if (IsWindowVisible(window) && GetWindowThreadProcessId(window, out var process) != 0 && process != own)
+                return true;
+        return false;
+    }
+
     public static bool IsForegroundWindowFullscreen(IntPtr ignoredWindowHandle)
     {
         var foregroundWindow = GetForegroundWindow();
@@ -1375,7 +1392,10 @@ internal static class NativeWindow
     private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string? title);
+    private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string? className, string? title);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr windowHandle, out uint processId);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

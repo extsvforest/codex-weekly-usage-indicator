@@ -1114,7 +1114,8 @@ internal sealed class ClaudeSessionShelf
         if (!Bool(source, "effortInherited") && Text(source, "effort") is { } effort && EffortLevels.Contains(effort))
             record["effort"] = effort;
         record["isArchived"] = false;
-        if (Bool(source, "isStarred")) record["isStarred"] = true;
+        // No star: since the app shows a record's isStarred as its pin, a copy starred here would be pinned in an account
+        // nobody pinned it in. Pins reach other accounts through the session sync, as the newest change.
         foreach (var field in LineageFields)
             if (source[field] is { } value && value is not JsonArray { Count: 0 }) record[field] = value.DeepClone();
         // True means the transcript began outside the Code tab; the app then swaps its prompt append for a notice.

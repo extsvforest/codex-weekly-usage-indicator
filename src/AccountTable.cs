@@ -47,11 +47,15 @@ internal abstract class AccountListRow : Control, IAccountSurface
     // A layout made while the window was hidden saw every child as hidden; lay out again once shown.
     protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if (Visible) PerformLayout(); }
     internal AccountProviderColors Provider { get; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal float LogicalHeight { get; set; }
     internal float[] Grid { get; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool Active { get => _active; set { if (_active == value) return; _active = value; Invalidate(true); } }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool Last { get => _last; set { if (_last == value) return; _last = value; Invalidate(); } }
     /// <summary>The row whose menu is open keeps the hover ground while the menu shows.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool MenuOpen { get => _menuOpen; set { if (_menuOpen == value) return; _menuOpen = value; Invalidate(true); } }
     /// <summary>Extra space after a badge (the Codex badge keeps 4px more from its neighbour).</summary>
     protected float BadgeTrail { get; set; }
@@ -281,6 +285,7 @@ internal sealed class AccountTable : AccountRowList
     private int _selectedIndex = -1;
     internal List<SavedCodexAccount> Items { get; } = new();
     internal object? SelectedItem => _selectedIndex >= 0 && _selectedIndex < Items.Count ? Items[_selectedIndex] : null;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal int SelectedIndex { get => _selectedIndex; set { _selectedIndex = value; SelectedIndexChanged?.Invoke(this, EventArgs.Empty); } }
     internal event EventHandler? SelectedIndexChanged;
     internal event Action<string, Control>? ManageRequested;

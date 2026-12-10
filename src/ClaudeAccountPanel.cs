@@ -566,6 +566,7 @@ internal sealed class ClaudeAccountPanel : UserControl
         private readonly AccountText _detail = new(11.5f, AccountWeight.Regular, AccountUiTheme.Ink3);
         private readonly AccountText _relative = new(14, AccountWeight.SemiBold);
         private readonly AccountText _absolute = new(11.5f, AccountWeight.Regular, AccountUiTheme.Ink3);
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal ClaudeProfile Profile { get; set; }
         internal RowView? LastView { get; private set; }
         internal AccountButton Badge { get; }
@@ -733,6 +734,7 @@ internal sealed class ClaudeAccountPanel : UserControl
             {
                 TimeoutException or TaskCanceledException => UiText.T("응답 시간 초과"),
                 FileNotFoundException => UiText.T("Claude Code 없음"),
+                ClaudeCodeOutdatedException => UiText.T("Claude Code 새 판 필요"),
                 InvalidDataException => UiText.T("응답을 읽지 못함"),
                 InvalidOperationException when failure.Message.StartsWith("설치 또는 다른 계정 작업", StringComparison.Ordinal) => UiText.T("다른 작업 진행 중"),
                 _ => UsageIndicatorForm.FriendlyClaudeError(failure)

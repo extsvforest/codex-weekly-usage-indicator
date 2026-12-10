@@ -401,20 +401,28 @@ internal class AccountText : Label
         Font = AccountUiTheme.Type(px, weight); ForeColor = color ?? AccountUiTheme.Ink1;
     }
 
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal AccountIcon Icon
     {
         get => _icon;
         set { if (_icon == value) return; _icon = value; AccountMotion.Set(this, value == AccountIcon.Spinner); Invalidate(); }
     }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Color? IconColor { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Color? IconTrack { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal float IconSize { get; set; } = 12;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal float IconGap { get; set; } = 4;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal float IconStroke { get; set; } = 1.6f;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal HorizontalAlignment Align { get; set; }
     /// <summary>True when the last paint had to shorten the text.</summary>
     internal bool Truncated { get; private set; }
     /// <summary>A shorter wording painted when the full one does not fit; new text clears it.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal AccountRun[]? Compact { get; set; }
 
     internal void SetText(string text, Color? color = null, Font? font = null)
@@ -529,16 +537,25 @@ internal sealed class AccountMetricLabel : AccountText
         UnitFont = AccountUiTheme.Type(unitPx, unitWeight);
         EmptyFont = AccountUiTheme.Type(Math.Max(unitPx, numberPx * .8f));
     }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Font NumberFont { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Font UnitFont { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Font EmptyFont { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Color UnitColor { get; set; } = AccountUiTheme.Ink3;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Color EmptyColor { get; set; } = AccountUiTheme.Ink4;
     /// <summary>The face of a value that is a word, not a figure ("확인 필요").</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Font? WordFont { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Color? WordColor { get; set; }
     /// <summary>CSS margins around unit text: before it, and after it when a number follows.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal float UnitLead { get; set; } = 1;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal float UnitTrail { get; set; }
 
     protected override AccountRun[] Runs()
@@ -596,8 +613,11 @@ internal sealed class AccountGlyph : Control
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
         BackColor = Color.Transparent; Icon = icon; ForeColor = color; Stroke = stroke; TabStop = false;
     }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal AccountIcon Icon { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal float Stroke { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Color? Track { get; set; }
     protected override void OnPaint(PaintEventArgs e) =>
         AccountIcons.Draw(e.Graphics, Icon, new RectangleF(0, 0, Width, Height), ForeColor, Stroke * DeviceDpi / 96f, Track);
@@ -617,7 +637,9 @@ internal sealed class AccountRichText : Control
     }
     private float Px { get; }
     internal Font StrongFont { get; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Color StrongColor { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal float LineFactor { get; set; }
 
     internal void SetMarkup(string markup)
@@ -682,15 +704,23 @@ internal sealed class AccountMeter : Control
         BackColor = Color.Transparent; TabStop = false;
         AccessibleName = UiText.T("주간 잔여 사용량"); AccessibleRole = AccessibleRole.ProgressBar;
     }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal int? Remaining { get => _remaining; set { _remaining = value; AccessibleDescription = value is { } v ? $"{v}%" : "—"; Invalidate(); } }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Color FillColor { get; set; } = AccountUiTheme.Claude.Main;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Color TrackColor { get; set; } = AccountUiTheme.SubtleBackground;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal float FillOpacity { get; set; } = 1;
     /// <summary>Number of equal shares to mark (the summary's one share per confirmed account); 0 or 1 marks none.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal int Shares { get; set; }
     /// <summary>The maximum of the bar when it is a total, in percent (100 per account).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal int Capacity { get; set; } = 100;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Color QueryColor { get; set; } = AccountUiTheme.Claude.Main;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool Querying
     {
         get => _querying;
@@ -746,22 +776,31 @@ internal sealed class AccountButton : Button
         Restyle();
     }
 
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal AccountButtonKind Kind { get => _kind; set { _kind = value; Restyle(); } }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool Compact { get => _compact; set { _compact = value; Restyle(); } }
     private bool _compact;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal AccountIcon Icon { get => _icon; set { _icon = value; Restyle(); } }
     private AccountIcon _icon;
     /// <summary>The ink of a badge (the provider's).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Color BadgeInk { get; set; } = AccountUiTheme.Claude.Ink;
     /// <summary>The least width in CSS pixels (the design's min-width), scaled at the control's DPI.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal float MinLogicalWidth { get; set; }
     /// <summary>A left padding of its own in CSS pixels (the design's padding-left on a quiet action): the text starts
     /// there instead of in the middle.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal float? LeadPadding { get; set; }
 
     // The older names, kept for callers that only know a primary or a quiet button.
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool Primary { get => _kind == AccountButtonKind.Primary; set => Kind = value ? AccountButtonKind.Primary : AccountButtonKind.Secondary; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool Quiet { get => _kind == AccountButtonKind.Ghost; set { if (value) Kind = AccountButtonKind.Ghost; } }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool ActiveBadge { get => _kind == AccountButtonKind.Badge; set { if (value) Kind = AccountButtonKind.Badge; } }
 
     private bool Small => _compact || _kind is not (AccountButtonKind.Primary or AccountButtonKind.Secondary);
@@ -882,10 +921,15 @@ internal sealed class AccountIconButton : Button
         FlatStyle = FlatStyle.Flat; FlatAppearance.BorderSize = 0; UseVisualStyleBackColor = false; BackColor = Color.Transparent;
         Margin = Padding.Empty; Cursor = Cursors.Hand; Name = name; Icon = icon; AccessibleName = tip; Text = "";
     }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal AccountIcon Icon { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool Bordered { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal AccountProviderColors Provider { get; set; } = AccountUiTheme.Claude;
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool MenuOpen { get => _menuOpen; set { _menuOpen = value; Invalidate(); } }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool Spinning
     {
         get => _spinning;
@@ -984,7 +1028,9 @@ internal sealed class AccountTab : Button, IAccountSurface
         Font = AccountUiTheme.Type(12.5f, AccountWeight.SemiBold);
     }
     internal Color Dot { get; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool Active { get => _active; set { _active = value; AccessibleDescription = value ? UiText.T("선택됨") : null; Invalidate(); } }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal string Count { get => _count; set { _count = value; Parent?.PerformLayout(); Invalidate(); } }
     public Color SurfaceColor => _active ? AccountUiTheme.Surface : AccountUiTheme.SubtleBackground;
     private Font CountFont => AccountUiTheme.Type(11);
@@ -1253,6 +1299,7 @@ internal sealed class AccountNotice : Control, IAccountSurface
         _ => AccountUiTheme.SubtleBackground
     };
 
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal AccountNoticeKind Kind
     {
         get => _kind;
@@ -1381,6 +1428,7 @@ internal sealed class AccountFooter : Control
     // A layout made while the window was hidden saw every child as hidden; lay out again once shown.
     protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if (Visible) PerformLayout(); }
     /// <summary>The hairline above; a footer that holds only an action has none.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool Rule { get; set; } = true;
     internal int PreferredHeight => AccountUiTheme.Px(this, Rule ? 39 : 38);
 

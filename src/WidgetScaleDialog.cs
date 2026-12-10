@@ -338,6 +338,7 @@ internal sealed class WidgetScaleDialog : Form
 
         internal static float Fraction(int scale) => (scale - WidgetScale.Minimum) / (float)(WidgetScale.Maximum - WidgetScale.Minimum);
 
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal int Value
         {
             get => _value;
