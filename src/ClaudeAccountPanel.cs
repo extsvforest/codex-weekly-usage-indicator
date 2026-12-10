@@ -734,6 +734,7 @@ internal sealed class ClaudeAccountPanel : UserControl
             {
                 TimeoutException or TaskCanceledException => UiText.T("응답 시간 초과"),
                 FileNotFoundException => UiText.T("Claude Code 없음"),
+                ClaudeCodeOutdatedException => UiText.T("Claude Code 새 판 필요"),
                 InvalidDataException => UiText.T("응답을 읽지 못함"),
                 InvalidOperationException when failure.Message.StartsWith("설치 또는 다른 계정 작업", StringComparison.Ordinal) => UiText.T("다른 작업 진행 중"),
                 _ => UsageIndicatorForm.FriendlyClaudeError(failure)

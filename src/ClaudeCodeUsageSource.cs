@@ -13,6 +13,11 @@ internal interface IClaudeUsageSource
 
 internal sealed record ClaudeCommandResult(int ExitCode, string StandardOutput, string StandardError);
 
+/// <summary>/usage answered without its structured report, as Claude Code before about 2.1.300 does. Every Claude Code on
+/// this PC is that old (the newest is used), so the fix is to update it. Not transient: it does not pass by itself.</summary>
+internal sealed class ClaudeCodeOutdatedException()
+    : Exception("Claude Code gave no usage report. Update Claude Code to a newer version.");
+
 internal interface IClaudeCommandRunner
 {
     Task<ClaudeCommandResult> RunUsageAsync(CancellationToken cancellationToken);
@@ -105,8 +110,9 @@ internal sealed class ClaudeCodeUsageSource : IClaudeUsageSource
 
     private static void RequireCurrentLimits(JsonElement? report)
     {
-        if (report is not { ValueKind: JsonValueKind.Object } usage ||
-            !usage.TryGetProperty("rate_limits", out var rateLimits))
+        // No report at all is what an old Claude Code gives; one of another shape is a format this widget does not know.
+        if (report is null) throw new ClaudeCodeOutdatedException();
+        if (report is not { ValueKind: JsonValueKind.Object } usage || !usage.TryGetProperty("rate_limits", out var rateLimits))
             throw new InvalidDataException("Claude Code returned no structured /usage report.");
 
         // Current CLIs render old fallback percentages without a last-known label,
@@ -315,14 +321,23 @@ internal sealed class ClaudeCodeProcessRunner : IClaudeCommandRunner
         try
         {
             if (!process.Start()) throw new IOException("Claude Code could not be started.");
-            // The prompt is an argument. Close stdin so a print-mode CLI never waits for piped input.
-            try { process.StandardInput.Close(); }
-            catch (IOException) { /* An early exit already closed the pipe; its result follows. */ }
         }
         catch (Win32Exception exception)
         {
             throw new IOException("Claude Code could not be started.", exception);
         }
+        // The newest Claude Code may be the app's own: this read must not look like the app running.
+        var processId = process.Id;
+        ClaudeDesktopProbe.Own(processId);
+        try { return await WaitAsync(process, cancellationToken); }
+        finally { ClaudeDesktopProbe.Disown(processId); }
+    }
+
+    private static async Task<ClaudeCommandResult> WaitAsync(Process process, CancellationToken cancellationToken)
+    {
+        // The prompt is an argument. Close stdin so a print-mode CLI never waits for piped input.
+        try { process.StandardInput.Close(); }
+        catch (IOException) { /* An early exit already closed the pipe; its result follows. */ }
 
         using var timeout = new CancellationTokenSource(CommandTimeout);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
@@ -399,27 +414,73 @@ internal sealed class ClaudeCodeProcessRunner : IClaudeCommandRunner
         }) startInfo.Environment.Remove(variable);
     }
 
-    private static string FindClaudeExecutable()
+    /// <summary>A Claude Code on this PC: where, its version when it can be read, and its place in a tie (lower first).</summary>
+    internal sealed record Candidate(string Path, Version? Version, int Rank);
+
+    /// <summary>The newest Claude Code on this PC. The native install (<c>~/.local/bin</c>) does not update itself on every
+    /// PC (one kept 2.1.236 for three months, and its /usage has no structured report), while the app keeps a current one
+    /// of its own (<c>claude-code\&lt;version&gt;\&lt;build&gt;\claude.exe</c> in its profile folder). A tie goes to the
+    /// native install, then to PATH; a version that cannot be read loses to any that can.</summary>
+    internal static string FindClaudeExecutable() =>
+        Pick(Candidates()) ?? throw new FileNotFoundException("Claude Code executable was not found.");
+
+    internal static string? Pick(IEnumerable<Candidate> candidates) =>
+        candidates.OrderByDescending(candidate => candidate.Version ?? new Version(0, 0))
+            .ThenBy(candidate => candidate.Rank).FirstOrDefault()?.Path;
+
+    private static IEnumerable<Candidate> Candidates()
     {
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var nativePath = Path.Combine(userProfile, ".local", "bin", "claude.exe");
-        if (File.Exists(nativePath)) return nativePath;
+        if (File.Exists(nativePath)) yield return new(nativePath, FileVersion(nativePath), 0);
 
         foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
                      .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            try
-            {
-                var candidate = Path.Combine(directory.Trim('"'), "claude.exe");
-                if (File.Exists(candidate)) return candidate;
-            }
+            string candidate;
+            try { candidate = Path.Combine(directory.Trim('"'), "claude.exe"); }
             catch (Exception exception) when (exception is ArgumentException or NotSupportedException)
             {
                 // Ignore malformed PATH entries and keep searching.
+                continue;
             }
+            if (File.Exists(candidate)) yield return new(candidate, FileVersion(candidate), 1);
         }
 
-        throw new FileNotFoundException("Claude Code executable was not found.");
+        foreach (var root in ClaudeAppData.CliRoots())
+        foreach (var (path, version) in AppCliBuilds(root))
+            yield return new(path, version, 2);
+    }
+
+    /// <summary>The app's own Code CLIs under one of its <c>claude-code</c> folders, named by version.</summary>
+    internal static IEnumerable<(string Path, Version Version)> AppCliBuilds(string root)
+    {
+        string[] versions;
+        try { versions = Directory.Exists(root) ? Directory.GetDirectories(root) : []; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { yield break; }
+        foreach (var versionDirectory in versions)
+        {
+            if (!Version.TryParse(Path.GetFileName(versionDirectory), out var version)) continue;
+            string[] builds;
+            try { builds = Directory.GetDirectories(versionDirectory); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { continue; }
+            foreach (var build in builds)
+            {
+                var path = Path.Combine(build, "claude.exe");
+                if (File.Exists(path)) yield return (path, version);
+            }
+        }
+    }
+
+    private static Version? FileVersion(string path)
+    {
+        try
+        {
+            var info = FileVersionInfo.GetVersionInfo(path);
+            return info.FileMajorPart > 0 || info.FileMinorPart > 0 || info.FileBuildPart > 0
+                ? new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart) : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
     }
 
     private static void TryKill(Process process)

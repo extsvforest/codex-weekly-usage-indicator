@@ -153,8 +153,14 @@ internal static class ClaudeDesktopProbe
 
     internal static string LogDirectory => ClaudeAppData.LogDirectory;
 
-    /// <summary>The packaged app or one of its Code CLIs counts as running. Terminal CLIs are not Desktop writers.
-    /// A process whose image cannot be inspected makes the answer unknown, never "closed".</summary>
+    // Claude Code processes this widget started itself (its /usage reads), which may be the app's own CLI.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, byte> Owned = new();
+    internal static void Own(int processId) => Owned[processId] = 0;
+    internal static void Disown(int processId) => Owned.TryRemove(processId, out _);
+
+    /// <summary>The packaged app or one of its Code CLIs counts as running. Terminal CLIs are not Desktop writers, nor
+    /// are the ones this widget started. A process whose image cannot be inspected makes the answer unknown, never
+    /// "closed".</summary>
     internal static ClaudeDesktopRuntime Observe()
     {
         // The app runs its Code CLIs from its profile folder, wherever that is (ClaudeAppData); found when first needed.
@@ -164,6 +170,7 @@ internal static class ClaudeDesktopProbe
         {
             using (process)
             {
+                if (Owned.ContainsKey(process.Id)) continue;
                 var path = ImagePath(process.Id, out var created, out var missing);
                 if (missing) continue;
                 if (path is null) { unknown = true; continue; }

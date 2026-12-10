@@ -224,6 +224,15 @@ static Task TestVerboseUsageOutputAsync()
         "local behavior percentages are not quota availability");
     AssertThrows<InvalidDataException>(() => ClaudeCodeUsageSource.ParseEnvelope(Envelope(null), now),
         "an unknown verbose report schema is rejected");
+    // An old Claude Code (2.1.236) answers /usage with no report at all: say to update it.
+    var withoutReport = JsonSerializer.Serialize(new object[]
+    {
+        new { type = "system", subtype = "init" },
+        new { type = "assistant" },
+        new { type = "result", is_error = false, num_turns = 0, total_cost_usd = 0, result = SampleUsageText() }
+    });
+    AssertThrows<ClaudeCodeOutdatedException>(() => ClaudeCodeUsageSource.ParseEnvelope(withoutReport, now),
+        "a verbose answer without any usage report asks for a newer Claude Code");
     AssertThrows<InvalidDataException>(() => ClaudeCodeUsageSource.ParseEnvelope(Envelope(current, turns: 1), now),
         "verbose results retain the no-model-turn guard");
     AssertThrows<InvalidDataException>(() => ClaudeCodeUsageSource.ParseEnvelope(Envelope(current, cost: 0.01), now),
@@ -379,6 +388,33 @@ static Task TestProcessArgumentsAsync()
     Assert(ClaudeCodeProcessRunner.CommandTimeout >= TimeSpan.FromMinutes(2),
         "the read must outlast the official CLI's local usage analysis");
     Assert(startInfo.RedirectStandardInput, "print mode must not wait on an inherited or open stdin");
+
+    // The newest Claude Code on the PC is used: the native install may be months old while the app keeps its own current.
+    ClaudeCodeProcessRunner.Candidate C(string path, string? version, int rank) =>
+        new(path, version is null ? null : Version.Parse(version), rank);
+    Assert(ClaudeCodeProcessRunner.Pick([C("native", "2.1.236", 0), C("app", "2.1.341", 2)]) == "app",
+        "a newer app CLI is used over an old native install");
+    Assert(ClaudeCodeProcessRunner.Pick([C("app", "2.1.341", 2), C("path", "2.1.341", 1), C("native", "2.1.341", 0)]) == "native",
+        "a tie goes to the native install, then PATH");
+    Assert(ClaudeCodeProcessRunner.Pick([C("native", null, 0), C("app", "2.1.300", 2)]) == "app",
+        "a version that can be read wins over one that cannot");
+    Assert(ClaudeCodeProcessRunner.Pick([C("native", null, 0)]) == "native" && ClaudeCodeProcessRunner.Pick([]) is null,
+        "a lone install is used whatever its version, and none means none");
+    var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "gfs-agent", "claude-cli-" + Guid.NewGuid().ToString("N"))).FullName;
+    try
+    {
+        foreach (var (version, build) in new[] { ("2.1.337", "898e4a1935ae"), ("2.1.341", "e781a361fa48"), ("next", "x"), ("2.1.350", "empty") })
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(root, version, build)).FullName;
+            if (build != "empty") File.WriteAllText(Path.Combine(folder, "claude.exe"), "");
+        }
+        var builds = ClaudeCodeProcessRunner.AppCliBuilds(root).OrderBy(build => build.Version).ToList();
+        Assert(builds.Select(build => build.Version.ToString()).SequenceEqual(["2.1.337", "2.1.341"])
+               && builds[1].Path == Path.Combine(root, "2.1.341", "e781a361fa48", "claude.exe"),
+            "the app's CLIs are found by their version folders, skipping folders that are no version or hold no CLI");
+        Assert(!ClaudeCodeProcessRunner.AppCliBuilds(Path.Combine(root, "missing")).Any(), "a missing folder holds none");
+    }
+    finally { Directory.Delete(root, recursive: true); }
     return Task.CompletedTask;
 }
 

@@ -110,6 +110,7 @@
   "요청 한도 초과 · {0} 재시도": "Rate limited · Retry at {0}",
   "조회 지연 · {0} 재시도": "Check delayed · Retry at {0}",
   "Claude Code 없음": "Claude Code not found",
+  "Claude Code 새 판 필요": "Claude Code needs updating",
   "응답을 읽지 못함": "Unreadable response",
   "다른 작업 진행 중": "Another task in progress"
 }
