@@ -50,6 +50,7 @@ internal static class ClaudeSessionSyncTests
         TestSortingResumed();
         TestSortingOnDisk();
         TestLastPin();
+        TestRecordPins();
         TestFirstFormatEvidence();
         TestOlderStateFollowsRename();
         TestReopenedOlderState();
@@ -113,14 +114,14 @@ internal static class ClaudeSessionSyncTests
     private static SyncPlan Compute(IReadOnlyList<Record> records, SyncLayout? layout, IReadOnlyList<OtherAccount> others,
         ClaudeSessionLayout? kept = null, IReadOnlyDictionary<string, string?>? copies = null, bool pinsKnown = true,
         bool groupsKnown = true, ClaudeSessionSync.Lineage? lineage = null, IReadOnlyList<string>? warnings = null,
-        string? label = null, bool ledgerKnown = true, bool pinsLost = false, IReadOnlyList<Record>? archived = null,
+        string? label = null, bool ledgerKnown = true, IReadOnlyList<Record>? archived = null,
         bool listsWhole = true, IReadOnlyDictionary<string, DateTimeOffset>? writes = null, DateTimeOffset? now = null)
     {
         kept ??= new ClaudeSessionLayout();
         foreach (var other in others)
             if (!kept.Accounts.ContainsKey(other.Account)) kept.Accounts[other.Account] = new(other.Label ?? "");
         return ClaudeSessionSync.Compute(CurrentKey, label, records, layout, others, kept, pinsKnown, lineage, warnings, groupsKnown,
-            ledgerKnown ? copies ?? NoCopies : null, pinsLost, archived, listsWhole, writes, now ?? Morning);
+            ledgerKnown ? copies ?? NoCopies : null, archived, listsWhole, writes, now ?? Morning);
     }
 
     /// <summary>What a record shows, as a checkpoint keeps it.</summary>
@@ -1023,13 +1024,14 @@ internal static class ClaudeSessionSyncTests
             Rejects(() => ClaudeSidebarPins.Read(db), "two live pin lists");
             AppendRaw(db, 46, PinKey(6), null);
             AppendRaw(db, 47, key, null);
-            Rejects(() => ClaudeSidebarPins.Read(db), "a deleted pin list");
+            // Pins are in session records now: the device's list adds to them, and none is no pin.
+            Check(ClaudeSidebarPins.Read(db).Count == 0, "a deleted pin list adds no pin");
             AppendRaw(db, 48, key, PinValue([]));
             Check(ClaudeSidebarPins.Read(db).Count == 0, "an empty pin list is read as empty");
             using (var stream = new FileStream(Path.Combine(db, "000005.log"), FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
                 stream.Write([0x10, 0x20, 0x30, 0x40, 0x64, 0x00, 0x01, 0x05, 0x06]);
             Rejects(() => ClaudeSidebarPins.Read(db), "a log ending inside a record");
-            Rejects(() => ClaudeSidebarPins.Read(Path.Combine(root, "missing")), "a missing IndexedDB");
+            Check(ClaudeSidebarPins.Read(Path.Combine(root, "missing")).Count == 0, "a missing IndexedDB adds no pin");
         }
         finally { Directory.Delete(root, true); }
     }
@@ -1325,8 +1327,8 @@ internal static class ClaudeSessionSyncTests
                 var directory = Directory.CreateDirectory(Path.Combine(sessions, account, org)).FullName;
                 record["sessionId"] = id; File.WriteAllText(Path.Combine(directory, id + ".json"), record.ToJsonString());
             }
-            // Record pins are stale copies and are ignored: the app's pin list says the other account's session is pinned.
-            Write(CurrentAccount, CurrentOrg, "local_self", new() { ["title"] = "지금", ["cliSessionId"] = "AAA", ["isStarred"] = true });
+            // A pin is a record's star or an id on the device's pin list: the other account's session is on the list.
+            Write(CurrentAccount, CurrentOrg, "local_self", new() { ["title"] = "지금", ["cliSessionId"] = "AAA", ["isStarred"] = false });
             Write(CurrentAccount, CurrentOrg, "local_gone", new() { ["title"] = "보관됨", ["cliSessionId"] = "bbb", ["isArchived"] = true });
             Write(ReferenceAccount, ReferenceOrg, "local_ref", new() { ["title"] = "기준 이름", ["cliSessionId"] = "aaa", ["isStarred"] = false });
             Write(ReferenceAccount, ReferenceOrg, "local_ref_gone", new() { ["title"] = "보관된 기준", ["cliSessionId"] = "bbb" });
@@ -1350,7 +1352,7 @@ internal static class ClaudeSessionSyncTests
                   && plan.Renames!.Single() is { Session: "local_self", Title: "기준 이름", From: "지금", By: "메인" }
                   && plan.Pins!.Single() is { Session: "local_self", Pinned: true } && plan.Moves!.Count == 0
                   && plan.Warnings!.SequenceEqual(["groups_unreadable"]),
-                "records are read case-insensitively, archived ones skipped, pins come from the app's pin list, and without local storage groups are reported unconfirmed");
+                "records are read case-insensitively, archived ones skipped, a pin on the device's list counts, and without local storage groups are reported unconfirmed");
             Check(ClaudeSessionSync.Build(sources, "local_self", only: ThirdKey).Status == "no_other_accounts",
                 "a plan limited to one account takes from that account alone");
             File.WriteAllText(Path.Combine(ledger, "ledger.json"), "{\"created\":[]}");
@@ -1368,9 +1370,15 @@ internal static class ClaudeSessionSyncTests
             Check(ClaudeSessionSync.Build(sources, "local_self") is { Renames.Count: 0 } copied && copied.Pins!.Single() is { Session: "local_self", Pinned: true },
                 "the widget's copy in the other account gives the pin it has there, not its title");
             File.Delete(Path.Combine(ledger, "ledger.json"));
-            var unpinned = ClaudeSessionSync.Build(sources with { IndexedDb = Path.Combine(root, "no-idb") }, "local_self");
-            Check(unpinned.Pins!.Count == 0 && unpinned.Renames!.Count == 1 && unpinned.Warnings!.SequenceEqual(["groups_unreadable", "pins_unreadable"]),
-                "without the pin list no pin is planned, never one taken from records");
+            var unlisted = ClaudeSessionSync.Build(sources with { IndexedDb = Path.Combine(root, "no-idb") }, "local_self");
+            Check(unlisted.Pins!.Count == 0 && unlisted.Renames!.Count == 1 && unlisted.Warnings!.SequenceEqual(["groups_unreadable"]),
+                "without the device's pin list the records' stars are the pins: none here, so no pin is planned");
+            var twoLists = CreateDatabase(Path.Combine(root, "idb2"));
+            AppendRaw(twoLists, 42, PinKey(5), PinValue(["local_ref"]));
+            AppendRaw(twoLists, 43, PinKey(6), PinValue(["local_z"]));
+            var unsure = ClaudeSessionSync.Build(sources with { IndexedDb = twoLists }, "local_self");
+            Check(unsure.Pins!.Count == 0 && unsure.Warnings!.Contains("pins_unreadable"),
+                "a device pin list that cannot be read for sure plans no pin");
             // A record that cannot be read now, here or in another list, could be the newest: nothing is decided.
             foreach (var (account, org, id) in new[] { (CurrentAccount, CurrentOrg, "local_gone"), (ReferenceAccount, ReferenceOrg, "local_ref_gone") })
                 using (new FileStream(Path.Combine(sessions, account, org, id + ".json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
@@ -1618,9 +1626,12 @@ internal static class ClaudeSessionSyncTests
         bool Take(DateTimeOffset now, ClaudeSessionLayout? into = null, string? account = null) =>
             ClaudeSessionSync.Checkpoint(into ?? layout, world.Sources, account ?? K1, now);
         Check(!Take(At(5), account: K3), "an account without a list here is not checkpointed");
-        Check(!ClaudeSessionSync.Checkpoint(layout, world.Sources with { IndexedDb = Path.Combine(world.Root, "no-idb") }, K1, At(5))
+        var twoLists = CreateDatabase(Path.Combine(world.Root, "idb-two"));
+        AppendRaw(twoLists, 42, PinKey(5), PinValue(["local_a"]));
+        AppendRaw(twoLists, 43, PinKey(6), PinValue(["local_z"]));
+        Check(!ClaudeSessionSync.Checkpoint(layout, world.Sources with { IndexedDb = twoLists }, K1, At(5))
               && !ClaudeSessionSync.Checkpoint(layout, world.Sources with { LocalStorage = Path.Combine(world.Root, "no-ls") }, K1, At(5))
-              && layout.Checkpoints.Count == 0, "without the pin list or the sidebar nothing is checkpointed");
+              && layout.Checkpoints.Count == 0, "without a pin list read for sure, or the sidebar, nothing is checkpointed");
         using (new FileStream(world.RecordPath(K1, "local_c"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Check(!Take(At(5)), "nor while a record cannot be read: it would look gone");
         File.WriteAllText(Path.Combine(world.Ledger, "ledger.json"), "{\"created\":");
@@ -1641,15 +1652,16 @@ internal static class ClaudeSessionSyncTests
         Check(Take(At(21)) && layout.Changed[K1]["local_a"].Pinned == new ClaudeSessionLayout.Stamp<bool>(false, At(9))
               && layout.Checkpoints[K1].Stay == 1,
             "the first checkpoint of a stay dates what changed since the last one to when the app left the account");
-        // The app's one pin list for every account loses every pin at once (an app update did).
+        // Pins live in records now, with the device's list only adding to them: the list emptied undoes its pins one by
+        // one, as by hand, rather than losing every account's pins at once.
         world.Pin("local_b");
         world.Flush();
         Check(Take(At(22)) && layout.Changed[K1]["local_b"].Pinned == new ClaudeSessionLayout.Stamp<bool>(true, At(22)), "a pin is a change");
         world.ClearPins();
         world.Flush();
-        Check(Take(At(23)) && layout.Changed[K1]["local_b"].Pinned == new ClaudeSessionLayout.Stamp<bool>(true, At(22))
-              && layout.Checkpoints[K1].Sessions["local_b"].Pinned == true,
-            "while the one pin list is empty though a checkpoint showed pins, no unpinning is taken and the checkpoint keeps its pins");
+        Check(Take(At(23)) && layout.Changed[K1]["local_b"].Pinned == new ClaudeSessionLayout.Stamp<bool>(false, At(23))
+              && layout.Checkpoints[K1].Sessions["local_b"].Pinned == false,
+            "the device's pin list emptied is an unpinning like any other");
         world.Pin("local_b"); world.Pin("local_z");
         world.Flush();
         // An archived session keeps its changes for its conversation; one whose record is gone for good loses them.
@@ -1698,14 +1710,13 @@ internal static class ClaudeSessionSyncTests
         Check(Take(At(5), fresh, K3) && fresh.Changed[K3]["local_e"] == new Changes(new(false, At(0)), new(null, At(0)))
               && !fresh.Evidences.ContainsKey(K3),
             "a copy the first format showed with a pin and a group gives its no pin and no group, and the evidence is spent");
-        var wiped = new ClaudeSessionLayout();
-        wiped.Accounts[K3] = new("계정3", At(0));
-        wiped.Evidences[K3] = new(StringComparer.Ordinal) { ["local_e"] = new(true, true) };
-        wiped.Checkpoints[K2] = PointOf([R("local_z", "제트", true, Cli(4))], null, At(-5));
-        world.ClearPins();
-        world.Flush();
-        Check(Take(At(5), wiped, K3) && wiped.Evidences[K3]["local_e"] == new ClaudeSessionLayout.Evidence(true, false),
-            "while the pin list is lost, the pin evidence waits for the next checkpoint");
+        var rebasing = new ClaudeSessionLayout();
+        rebasing.Accounts[K3] = new("계정3", At(0));
+        rebasing.Evidences[K3] = new(StringComparer.Ordinal) { ["local_e"] = new(true, true) };
+        rebasing.PinsRebase.Add(K3);
+        Check(Take(At(5), rebasing, K3) && rebasing.Evidences[K3]["local_e"] == new ClaudeSessionLayout.Evidence(true, false)
+              && !rebasing.PinsRebase.Contains(K3) && rebasing.Changed[K3].GetValueOrDefault("local_e")?.Pinned is null,
+            "the first look since pins are kept in records takes no pin change, so the pin evidence waits for the next");
     }
 
     /// <summary>The 10/20 failure, step by step through the widget: 계정3 took 계정1's pin and group in a plan, then the user
@@ -2065,8 +2076,8 @@ internal static class ClaudeSessionSyncTests
             "a plan made again once it is applied finds nothing left to do");
     }
 
-    /// <summary>R1: the last pin of one account is a value like any other; only the whole pin list emptied at once is taken
-    /// for lost, and then the pins are planned back from the changes.</summary>
+    /// <summary>R1: the last pin of one account is a value like any other, and so is the device's pin list emptied: pins are
+    /// kept in records now, so nothing is taken for lost and planned back.</summary>
     private static void TestLastPin()
     {
         var (world, widget) = Accounts3("pins", ("p", "P"), ("y", "Y"));
@@ -2081,9 +2092,103 @@ internal static class ClaudeSessionSyncTests
         world.Apply(K2, plan);
         widget.Plan(At(6));
         world.ClearPins();
-        var lost = widget.Plan(At(10));
-        Check(lost.Warnings!.Contains("pins_lost") && lost.Pins!.Select(pin => (pin.Session, pin.Pinned)).SequenceEqual([("local_y2", true)]),
-            "the one pin list emptied at once is taken as lost: the pins are planned back from the changes, nothing unpinned");
+        var emptied = widget.Plan(At(10));
+        Check(emptied.Warnings is null && emptied.Pins!.Count == 0,
+            "the device's pin list emptied is this account's own unpinning, kept as the newest choice: nothing is planned back");
+    }
+
+    /// <summary>Claude 18 keeps pins in session records. What reads as a pin, the widget's leftover stars from copies made
+    /// before 1.10.5, a layout from before then forgetting its pin history, and the first look taking the pins as they
+    /// show.</summary>
+    private static void TestRecordPins()
+    {
+        Record Starred(string id, int written) => R(id, id, true, Cli(1)) with { Starred = true, Written = At(written) };
+        var copies = Copies(("local_c", "c"), ("local_d", "d"), ("local_e", "e"), ("local_f", "f"));
+        var writes = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal)
+        {
+            ["local_c"] = At(0), ["local_d"] = At(0), ["local_e"] = At(0), ["local_f"] = At(0)
+        };
+        Record[] records = [Starred("local_c", 0), Starred("local_d", 30), Starred("local_e", 5), Starred("local_f", 0),
+            Starred("local_own", 0), R("local_pinned", "p", true, Cli(2))];
+        Check(ClaudeSessionSync.Leftovers(records, null, copies, writes).SetEquals(["local_c", "local_f"]),
+            "with no checkpoint, a starred copy nobody wrote since the widget did is a leftover; one written since, or the account's own, is not");
+        var listed = PointOf([R("local_pinned", "p", true, Cli(2)), R("local_d", "d", false, Cli(1)), R("local_e", "e", false, Cli(1)),
+            R("local_f", "f", true, Cli(1))], null, At(10));
+        Check(ClaudeSessionSync.Leftovers(records, listed, copies, writes).SetEquals(["local_c", "local_e"]),
+            "a checkpoint that read this account's pins from the device's list: a copy it showed unpinned whose star was there "
+            + "already is a leftover; one written since (pinned since) is not, nor one it showed pinned");
+        var noneListed = PointOf([R("local_d", "d", false, Cli(1)), R("local_e", "e", false, Cli(1))], null, At(10));
+        Check(ClaudeSessionSync.Leftovers(records, noneListed, copies, writes).SetEquals(["local_c", "local_f"]),
+            "a checkpoint that showed no pin may have read the list after the app moved this account's pins into records "
+            + "(1.10.4 on Claude 18.35363 read them all as unpinned): it tells nothing, and only untouched copies are leftovers");
+
+        // A layout from before 1.10.5 forgets its pin history and takes every account's pins afresh at its next look.
+        var root = TempRoot("record-pins");
+        try
+        {
+            var before = new ClaudeSessionLayout();
+            before.Accounts[CurrentKey] = new("서브");
+            before.Accounts[ReferenceKey] = new("메인");
+            Changed(before, CurrentKey, "local_a", Change(At(1), pinned: true, group: "G"));
+            Changed(before, ReferenceKey, "local_b", Change(At(2), pinned: false));
+            before.Pendings[CurrentKey] = new(0, new Dictionary<string, Target>(StringComparer.Ordinal)
+            {
+                ["local_a"] = new(Pinned: new(true, At(1))),
+                ["local_c"] = new(Pinned: new(false, At(1)), Title: new("T", At(1)))
+            }, null, Aside());
+            before.Evidences[ReferenceKey] = new(StringComparer.Ordinal) { ["local_r"] = new(true, false) };
+            before.Save(root);
+            var path = Path.Combine(root, ClaudeSessionLayout.FileName);
+            var stored = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+            Check(stored["pins"]?.GetValue<string>() == ClaudeSessionLayout.PinsFromRecords, "a layout says it keeps pins from records");
+            stored.Remove("pins");
+            File.WriteAllText(path, stored.ToJsonString());
+            var (old, _) = ClaudeSessionLayout.Load(root);
+            Check(old is not null && old.PinsRebase.SetEquals([CurrentKey, ReferenceKey])
+                  && old.Changed[CurrentKey]["local_a"] is { Pinned: null, Group.Value: "G" } && !old.Changed.ContainsKey(ReferenceKey)
+                  && !old.Pendings[CurrentKey].Sessions.ContainsKey("local_a")
+                  && old.Pendings[CurrentKey].Sessions["local_c"] == new Target(Title: new("T", At(1)))
+                  && old.Evidences[ReferenceKey]["local_r"] == new ClaudeSessionLayout.Evidence(true, false),
+                "a layout from before forgets every pin change and pin target, keeps the rest, and waits to take each account's pins afresh");
+            old!.Changed[CurrentKey]["local_a"] = old.Changed[CurrentKey]["local_a"] with { Pinned = new(true, At(3)) };
+            old.Save(root);
+            Check(ClaudeSessionLayout.Load(root) is ({ } again, _) && again.PinsRebase.SetEquals([CurrentKey, ReferenceKey])
+                  && again.Changed[CurrentKey]["local_a"].Pinned == new ClaudeSessionLayout.Stamp<bool>(true, At(3)),
+                "saved again it is of the new kind: what it keeps from then on stays, and the accounts still wait for their look");
+        }
+        finally { Directory.Delete(root, true); }
+
+        // The first look takes the pins as they show, changing nothing; the widget's leftover star is undone by the plan
+        // as nobody's change, with a note, and a pin made after that look reaches the other accounts as usual.
+        using var world = new SessionWorld("record-pins");
+        var widget = new Widget(world);
+        widget.Map(K1, "계정1");
+        widget.Map(K2, "계정2");
+        world.Record(K1, "local_p1", "P", Cli(1));
+        world.Record(K2, "local_p2", "P", Cli(1), extra: record => record["isStarred"] = true);
+        world.Copied(K2, "local_p2", "P", DateTimeOffset.Now.AddSeconds(1));
+        world.Record(K2, "local_q2", "Q", Cli(2), extra: record => record["isStarred"] = true);
+        widget.Layout.PinsRebase.UnionWith([K1, K2]);
+        widget.Start(K1, At(-60));
+        widget.Switch(K2, At(-50));
+        Check(widget.Layout.Unstar[K2].SetEquals(["local_p2"]) && widget.Layout.PinsRebase.Count == 0
+              && widget.Layout.Changed[K2].GetValueOrDefault("local_q2")?.Pinned is null
+              && widget.Layout.Changed[K2].GetValueOrDefault("local_p2")?.Pinned is null,
+            "the first look takes the pins as they show with no change, and finds the widget's untouched starred copy");
+        var plan = widget.Plan(At(0));
+        Check(plan.Pins!.Single() is { Session: "local_p2", Pinned: false, By: null } && plan.Warnings!.Contains("copied_pins"),
+            "the plan unpins the leftover as nobody's change and says so; the account's own pin stays");
+        world.Apply(K2, plan);
+        world.Star(K2, "local_p2", false);
+        var after = widget.Plan(At(1));
+        Check(after.Pins!.Count == 0 && after.Warnings is null && !widget.Layout.Unstar.ContainsKey(K2)
+              && widget.Layout.Changed[K2].GetValueOrDefault("local_p2")?.Pinned is null,
+            "once unpinned the leftover is done, and its unpinning is nobody's change");
+        widget.Switch(K1, At(10));
+        world.Star(K1, "local_p1", true);
+        widget.Switch(K2, At(20));
+        Check(widget.Plan(At(21)).Pins!.Single() is { Session: "local_p2", Pinned: true, By: "계정1" },
+            "a pin made in another account after its look (its record starred) reaches this one");
     }
 
     /// <summary>R1: upgrading from the first format, a copy that had received a pin and a group (its agreement says so) and
@@ -2110,9 +2215,10 @@ internal static class ClaudeSessionSyncTests
         Check(ClaudeSessionSync.Build(world.Sources, "local_p2") is { Status: "ok", Pins.Count: 0, Moves.Count: 0 },
             "the copy in 계정3, left last, gives its no pin and no group: the first format shows it had received them");
         File.WriteAllText(Path.Combine(world.Ledger, ClaudeSessionLayout.FileName), FirstFormat(agreed: false));
-        Check(ClaudeSessionSync.Build(world.Sources, "local_p2") is { Status: "ok" } without
-              && without.Pins!.Single() is { Session: "local_p2", Pinned: true } && without.Moves!.Single() is { Group: "G" },
-            "without that evidence a copy's defaults give nothing, and 계정1's older pin and group come");
+        Check(ClaudeSessionSync.Build(world.Sources, "local_p2") is { Status: "ok", Pins.Count: 0 } without
+              && without.Moves!.Single() is { Group: "G" },
+            "without that evidence a copy's defaults give nothing, and 계정1's older group comes; no pin does, since an "
+            + "account's pins count again only once it has been looked at with pins kept in records");
     }
 
     /// <summary>R4: an older state moved with its group (G, renamed H in another account) is the plan's doing, not the
@@ -3564,6 +3670,14 @@ internal static class ClaudeSessionSyncTests
         internal void Pin(string id, bool pinned = true)
         {
             if (pinned ? _pins.Add(id) : _pins.Remove(id)) _pinsChanged = true;
+        }
+
+        /// <summary>Pins or unpins a session as Claude 18 does: in its record (<c>isStarred</c>).</summary>
+        internal void Star(string account, string id, bool starred)
+        {
+            var record = Load(account, id);
+            record["isStarred"] = starred;
+            Save(account, id, record);
         }
 
         /// <summary>The pin list emptied, as an app update once did.</summary>
