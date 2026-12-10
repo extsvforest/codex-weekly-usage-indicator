@@ -99,6 +99,9 @@ internal sealed class UsageIndicatorForm : Form
     private bool _isDragging;
     private bool _keepOnTop = true;
     private bool _showClaude;
+    // Taerim OS's HUD as this PC's usage display (see IndicatorSettings.TaerimHud).
+    private bool? _taerimHud;
+    private ToolStripMenuItem? _taerimHudItem;
     private ClaudeDisplayMetric _claudeMetric;
     private readonly Dictionary<ClaudeDisplayMetric, ToolStripMenuItem> _claudeMetricItems = new();
     private bool _positionInitialized;
@@ -157,6 +160,7 @@ internal sealed class UsageIndicatorForm : Form
             };
         }
         _showClaude = !previewMode && IndicatorSettingsStore.LoadShowClaude();
+        _taerimHud = previewMode ? false : IndicatorSettingsStore.LoadTaerimHud();
         _claudeMetric = previewMode ? ClaudeDisplayMetric.OverallWeekly : IndicatorSettingsStore.LoadClaudeMetric();
         _scale = previewMode ? WidgetScale.Default : IndicatorSettingsStore.LoadScale();
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -318,6 +322,19 @@ internal sealed class UsageIndicatorForm : Form
             if (IsHandleCreated) _ = NativeWindow.TrySetTopMost(Handle, _keepOnTop);
         };
 
+        _taerimHudItem = new ToolStripMenuItem(UiText.T("사용량은 태림 OS HUD로 보기"))
+        {
+            Name = "TaerimHudMenu",
+            Checked = _taerimHud == true,
+            CheckOnClick = true
+        };
+        _taerimHudItem.CheckedChanged += (_, _) =>
+        {
+            if (_taerimHudItem.Checked == (_taerimHud == true)) return;
+            SetTaerimHud(_taerimHudItem.Checked);
+            if (!_accountBusy) SyncCodexVisibility();
+        };
+
         var copyItem = new ToolStripMenuItem(UiText.T("현재 상태 복사"));
         copyItem.Click += (_, _) =>
         {
@@ -348,6 +365,7 @@ internal sealed class UsageIndicatorForm : Form
             refreshItem,
             claudeMenu,
             topMostItem,
+            _taerimHudItem,
             copyItem,
             accountsItem,
             _languageMenu,
@@ -564,15 +582,25 @@ internal sealed class UsageIndicatorForm : Form
         }
 
         // Taerim OS shows this usage in a HUD of its own, and one face on the taskbar is enough: the widget steps aside
-        // while that one is up and goes on with everything else, sessions included (the user had turned the widget off
-        // over the double, 2026-12-10).
-        if (NativeWindow.IsForegroundWindowFullscreen(Handle) || NativeWindow.IsTaerimHudShowing())
+        // and goes on with everything else, sessions included (the user had turned the widget off over the double,
+        // 2026-12-10). Once the HUD has shown here it is the usage display: the face stays away while Taerim OS restarts
+        // or is closed, so the widget never seems to come back, until the user unticks it in the menu.
+        var hud = NativeWindow.IsTaerimHudShowing();
+        if (hud && _taerimHud is null) SetTaerimHud(true);
+        if (NativeWindow.IsForegroundWindowFullscreen(Handle) || hud || _taerimHud == true)
         {
             if (Visible) Hide();
             return;
         }
 
         MaintainVisiblePresentation();
+    }
+
+    private void SetTaerimHud(bool taerimHud)
+    {
+        _taerimHud = taerimHud;
+        if (!_previewMode) IndicatorSettingsStore.SaveTaerimHud(taerimHud);
+        if (_taerimHudItem is { } item && item.Checked != taerimHud) item.Checked = taerimHud;
     }
 
     internal void MaintainVisiblePresentation()
@@ -1103,8 +1131,11 @@ internal sealed class UsageIndicatorForm : Form
 
 }
 
+/// <param name="TaerimHud">Taerim OS's HUD shows usage on this PC: null until the widget first sees it, then true (the
+/// widget's face stays hidden, even while the HUD is away), or false once the user unticks it in the menu (the face hides
+/// only while the HUD shows).</param>
 internal sealed record IndicatorSettings(int? X, int? Y, bool? ShowClaude, string? Language = null, string? ClaudeMetric = null,
-    int? ScalePercent = null);
+    int? ScalePercent = null, bool? TaerimHud = null);
 
 internal static class IndicatorSettingsStore
 {
@@ -1154,6 +1185,11 @@ internal static class IndicatorSettingsStore
 
     public static void SaveClaudeMetric(ClaudeDisplayMetric metric, string? path = null) =>
         SaveSettings(CurrentOrDefault(path) with { ClaudeMetric = metric.SettingsValue() }, path);
+
+    public static bool? LoadTaerimHud(string? path = null) => LoadSettings(path)?.TaerimHud;
+
+    public static void SaveTaerimHud(bool taerimHud, string? path = null) =>
+        SaveSettings(CurrentOrDefault(path) with { TaerimHud = taerimHud }, path);
 
     /// <summary>The widget's scale in percent. Settings from before there was one, or a value out of range, give 100.</summary>
     public static int LoadScale(string? path = null) =>

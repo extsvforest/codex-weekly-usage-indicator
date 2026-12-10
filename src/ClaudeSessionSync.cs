@@ -982,8 +982,11 @@ internal static class ClaudeSessionSync
     /// <param name="CopyTitles">The widget's copies there with the title written to each; null when the ledger cannot be
     /// read.</param>
     /// <param name="Writes">The records there the widget wrote, with when it last did; null when the ledger cannot be read.</param>
+    /// <param name="Fingerprints">The widget's copies there with the hash of the record as it last wrote it (see
+    /// <see cref="Untouched"/>); null when the ledger cannot be read.</param>
     internal sealed record Listing(string Directory, IReadOnlyList<Record> Records, bool Whole, IReadOnlyList<Record> Archived,
-        IReadOnlyDictionary<string, string?>? CopyTitles, IReadOnlyDictionary<string, DateTimeOffset>? Writes = null);
+        IReadOnlyDictionary<string, string?>? CopyTitles, IReadOnlyDictionary<string, DateTimeOffset>? Writes = null,
+        IReadOnlyDictionary<string, string>? Fingerprints = null);
 
     /// <summary>Reads what a plan needs, the given accounts' lists included (an account without a list here has none).</summary>
     internal static Snapshot Read(Sources sources, IEnumerable<string> accounts)
@@ -994,9 +997,9 @@ internal static class ClaudeSessionSync
         foreach (var account in accounts.Distinct(StringComparer.Ordinal))
             if (AccountDirectory(sources.SessionsRoot, account) is { } directory)
             {
-                var (copyTitles, writes) = ReadLedger(sources.Ledger, account);
+                var (copyTitles, writes, fingerprints) = ReadLedger(sources.Ledger, account);
                 lists[account] = new(directory, ReadRecords(directory, pinned, out var whole, out var archived), whole, archived,
-                    copyTitles, writes);
+                    copyTitles, writes, fingerprints);
             }
         return new(pinned, sidebar, lists);
     }
@@ -1185,14 +1188,15 @@ internal static class ClaudeSessionSync
 
     /// <summary>The widget's leftover stars in one list, found as its pins are first taken from records: copies it made
     /// before 1.10.5 carried their source's <c>isStarred</c>, which the sidebar did not show before Claude 18 kept pins in
-    /// records. Pinning writes the record, so a starred copy is a leftover when nobody has written it since the widget did,
-    /// or when the last checkpoint showed it unpinned though its record, unwritten since, already held the star. That
-    /// checkpoint counts only if it showed one of this account's sessions pinned: the device's list still held this
-    /// account's pins then. One showing none may have been taken after the app moved them into records (Claude 18 does
-    /// so as it first comes to an account; 1.10.4 then read them all as unpinned), and tells nothing. A copy it showed
-    /// pinned is never a leftover.</summary>
+    /// records. Pinning writes the record, so a starred copy is a leftover when it is still exactly as the widget wrote it
+    /// (<paramref name="untouched"/>, by the hash the ledger keeps: the ledger dates a whole fill by its start, so a write
+    /// time cannot tell), or when the last checkpoint showed it unpinned though its record, unwritten since, already held
+    /// the star. That checkpoint counts only if it showed one of this account's sessions pinned: the device's list still
+    /// held this account's pins then. One showing none may have been taken after the app moved them into records (Claude
+    /// 18 does so as it first comes to an account; 1.10.4 then read them all as unpinned), and tells nothing. A copy it
+    /// showed pinned is never a leftover.</summary>
     internal static HashSet<string> Leftovers(IReadOnlyList<Record> records, ClaudeSessionLayout.Checkpoint? previous,
-        IReadOnlyDictionary<string, string?> copies, IReadOnlyDictionary<string, DateTimeOffset>? writes)
+        IReadOnlyDictionary<string, string?> copies, Func<string, bool> untouched)
     {
         var leftovers = new HashSet<string>(StringComparer.Ordinal);
         var listed = previous is not null && previous.Sessions.Values.Any(shown => shown.Pinned == true);
@@ -1200,12 +1204,18 @@ internal static class ClaudeSessionSync
         {
             var shown = previous?.Sessions.GetValueOrDefault(record.SessionId)?.Pinned;
             if (shown == true) continue;
-            var untouched = writes?.GetValueOrDefault(record.SessionId) is { } wrote && record.Written is { } written
-                && written <= wrote + HandOverSlack;
             var hidden = listed && shown == false && record.Written is { } at && at <= previous!.At + HandOverSlack;
-            if (untouched || hidden) leftovers.Add(record.SessionId);
+            if (hidden || untouched(record.SessionId)) leftovers.Add(record.SessionId);
         }
         return leftovers;
+    }
+
+    /// <summary>The widget's copy is still exactly as it last wrote it: its record hashes to what the ledger keeps.</summary>
+    internal static bool Untouched(string directory, string id, IReadOnlyDictionary<string, string>? fingerprints)
+    {
+        if (fingerprints?.GetValueOrDefault(id) is not { } written) return false;
+        try { return string.Equals(ClaudeSessionShelf.Hash(Path.Combine(directory, id + ".json")), written, StringComparison.OrdinalIgnoreCase); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>Records the widget copied into an account's list, by session id, from its ledger. No ledger means no
@@ -1225,48 +1235,54 @@ internal static class ClaudeSessionSync
     internal static IReadOnlyDictionary<string, DateTimeOffset>? LedgerWrites(string ledgerDirectory, string account) =>
         ReadLedger(ledgerDirectory, account).Writes;
 
-    /// <summary>The copies with their titles (see <see cref="CopyTitles"/>) and the widget's writes (see
-    /// <see cref="LedgerWrites"/>) from one read of the ledger; both null when it cannot be read whole.</summary>
-    private static (IReadOnlyDictionary<string, string?>? CopyTitles, IReadOnlyDictionary<string, DateTimeOffset>? Writes) ReadLedger(
-        string ledgerDirectory, string account)
+    /// <summary>The copies with their titles (see <see cref="CopyTitles"/>), the widget's writes (see
+    /// <see cref="LedgerWrites"/>) and the hash of each copy as the widget last wrote it, from one read of the ledger; all
+    /// null when it cannot be read whole.</summary>
+    private static (IReadOnlyDictionary<string, string?>? CopyTitles, IReadOnlyDictionary<string, DateTimeOffset>? Writes,
+        IReadOnlyDictionary<string, string>? Fingerprints) ReadLedger(string ledgerDirectory, string account)
     {
         var path = Path.Combine(ledgerDirectory, "ledger.json");
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (JsonNode.Parse(stream) is not JsonObject { } root || root["created"] is not JsonArray created) return (null, null);
+            if (JsonNode.Parse(stream) is not JsonObject { } root || root["created"] is not JsonArray created) return (null, null, null);
             var copies = new Dictionary<string, string?>(StringComparer.Ordinal);
             var writes = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+            var fingerprints = new Dictionary<string, string>(StringComparer.Ordinal);
             void Wrote(string id, DateTimeOffset at) { if (!writes.TryGetValue(id, out var known) || at > known) writes[id] = at; }
             static bool IsRecordFile(string file) =>
                 file.StartsWith("local_", StringComparison.Ordinal) && file.EndsWith(".json", StringComparison.Ordinal);
             foreach (var item in created)
             {
                 if (item is not JsonObject entry || Text(entry, "dst") is not { } target || Text(entry, "file") is not { } file
-                    || !IsRecordFile(file)) return (null, null);
+                    || !IsRecordFile(file)) return (null, null, null);
                 if (!string.Equals(target, account, StringComparison.OrdinalIgnoreCase) || entry["retiredAt"] is not null) continue;
                 var id = file[..^".json".Length];
                 copies[id] = Text(entry, "title");
                 Wrote(id, WriteTime(Text(entry, "createdAt")));
+                if (Text(entry, "sha256") is { } fingerprint) fingerprints[id] = fingerprint;
             }
             if (root["advanced"] is { } advancedNode)
             {
-                if (advancedNode is not JsonArray advanced) return (null, null);
+                if (advancedNode is not JsonArray advanced) return (null, null, null);
                 foreach (var item in advanced)
                 {
                     if (item is not JsonObject entry || Text(entry, "dst") is not { } target || Text(entry, "file") is not { } file
-                        || !IsRecordFile(file) || Text(entry, "state") is not { } state) return (null, null);
+                        || !IsRecordFile(file) || Text(entry, "state") is not { } state) return (null, null, null);
                     if (!string.Equals(target, account, StringComparison.OrdinalIgnoreCase)
                         || !string.Equals(state, "done", StringComparison.OrdinalIgnoreCase)) continue;
                     Wrote(file[..^".json".Length], WriteTime(Text(entry, "at")));
                 }
             }
-            return (copies, writes);
+            return (copies, writes, fingerprints);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
-        { return (new Dictionary<string, string?>(StringComparer.Ordinal), new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal)); }
+        {
+            return (new Dictionary<string, string?>(StringComparer.Ordinal), new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal),
+                new Dictionary<string, string>(StringComparer.Ordinal));
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
-        { return (null, null); }
+        { return (null, null, null); }
     }
 
     /// <summary>When the ledger says the widget wrote: one it does not date is taken as written after any activity, so
@@ -2220,7 +2236,7 @@ internal static class ClaudeSessionSync
         if (rebase)
         {
             layout.PinsRebase.Remove(account);
-            var leftovers = Leftovers(records, previous, copyTitles, listing.Writes);
+            var leftovers = Leftovers(records, previous, copyTitles, id => Untouched(directory, id, listing.Fingerprints));
             if (leftovers.Count > 0) layout.Unstar[account] = leftovers; else layout.Unstar.Remove(account);
         }
         else if (layout.Unstar.TryGetValue(account, out var due))

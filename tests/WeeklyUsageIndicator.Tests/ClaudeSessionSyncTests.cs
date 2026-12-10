@@ -2104,21 +2104,20 @@ internal static class ClaudeSessionSyncTests
     {
         Record Starred(string id, int written) => R(id, id, true, Cli(1)) with { Starred = true, Written = At(written) };
         var copies = Copies(("local_c", "c"), ("local_d", "d"), ("local_e", "e"), ("local_f", "f"));
-        var writes = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal)
-        {
-            ["local_c"] = At(0), ["local_d"] = At(0), ["local_e"] = At(0), ["local_f"] = At(0)
-        };
+        // Still exactly as the widget wrote it (the hash the ledger keeps): c and f.
+        HashSet<string> asWritten = ["local_c", "local_f"];
+        bool Untouched(string id) => asWritten.Contains(id);
         Record[] records = [Starred("local_c", 0), Starred("local_d", 30), Starred("local_e", 5), Starred("local_f", 0),
             Starred("local_own", 0), R("local_pinned", "p", true, Cli(2))];
-        Check(ClaudeSessionSync.Leftovers(records, null, copies, writes).SetEquals(["local_c", "local_f"]),
-            "with no checkpoint, a starred copy nobody wrote since the widget did is a leftover; one written since, or the account's own, is not");
+        Check(ClaudeSessionSync.Leftovers(records, null, copies, Untouched).SetEquals(["local_c", "local_f"]),
+            "with no checkpoint, a starred copy still as the widget wrote it is a leftover; one written since, or the account's own, is not");
         var listed = PointOf([R("local_pinned", "p", true, Cli(2)), R("local_d", "d", false, Cli(1)), R("local_e", "e", false, Cli(1)),
             R("local_f", "f", true, Cli(1))], null, At(10));
-        Check(ClaudeSessionSync.Leftovers(records, listed, copies, writes).SetEquals(["local_c", "local_e"]),
+        Check(ClaudeSessionSync.Leftovers(records, listed, copies, Untouched).SetEquals(["local_c", "local_e"]),
             "a checkpoint that read this account's pins from the device's list: a copy it showed unpinned whose star was there "
             + "already is a leftover; one written since (pinned since) is not, nor one it showed pinned");
         var noneListed = PointOf([R("local_d", "d", false, Cli(1)), R("local_e", "e", false, Cli(1))], null, At(10));
-        Check(ClaudeSessionSync.Leftovers(records, noneListed, copies, writes).SetEquals(["local_c", "local_f"]),
+        Check(ClaudeSessionSync.Leftovers(records, noneListed, copies, Untouched).SetEquals(["local_c", "local_f"]),
             "a checkpoint that showed no pin may have read the list after the app moved this account's pins into records "
             + "(1.10.4 on Claude 18.35363 read them all as unpinned): it tells nothing, and only untouched copies are leftovers");
 
@@ -2166,7 +2165,13 @@ internal static class ClaudeSessionSyncTests
         widget.Map(K2, "계정2");
         world.Record(K1, "local_p1", "P", Cli(1));
         world.Record(K2, "local_p2", "P", Cli(1), extra: record => record["isStarred"] = true);
-        world.Copied(K2, "local_p2", "P", DateTimeOffset.Now.AddSeconds(1));
+        world.Copied(K2, "local_p2", "P", At(-70));
+        world.Fingerprint(K2, "local_p2");
+        // A starred copy the app wrote since the widget did (as pinning there does): its star may be the user's.
+        world.Record(K2, "local_r2", "R", Cli(3), extra: record => record["isStarred"] = true);
+        world.Copied(K2, "local_r2", "R", At(-70));
+        world.Fingerprint(K2, "local_r2");
+        world.Set(K2, "local_r2", "permissionMode", "default");
         world.Record(K2, "local_q2", "Q", Cli(2), extra: record => record["isStarred"] = true);
         widget.Layout.PinsRebase.UnionWith([K1, K2]);
         widget.Start(K1, At(-60));
@@ -2174,7 +2179,8 @@ internal static class ClaudeSessionSyncTests
         Check(widget.Layout.Unstar[K2].SetEquals(["local_p2"]) && widget.Layout.PinsRebase.Count == 0
               && widget.Layout.Changed[K2].GetValueOrDefault("local_q2")?.Pinned is null
               && widget.Layout.Changed[K2].GetValueOrDefault("local_p2")?.Pinned is null,
-            "the first look takes the pins as they show with no change, and finds the widget's untouched starred copy");
+            "the first look takes the pins as they show with no change, and finds the widget's starred copy still as it "
+            + "wrote it, however long its fill took (the ledger dates a fill by its start); not one written since");
         var plan = widget.Plan(At(0));
         Check(plan.Pins!.Single() is { Session: "local_p2", Pinned: false, By: null } && plan.Warnings!.Contains("copied_pins"),
             "the plan unpins the leftover as nobody's change and says so; the account's own pin stays");
@@ -3678,6 +3684,14 @@ internal static class ClaudeSessionSyncTests
             var record = Load(account, id);
             record["isStarred"] = starred;
             Save(account, id, record);
+        }
+
+        /// <summary>The ledger keeps the hash of a copy as the widget wrote it, as the fill does.</summary>
+        internal void Fingerprint(string account, string id)
+        {
+            foreach (var entry in _created.Where(entry => (string?)entry["dst"] == account && (string?)entry["file"] == id + ".json"))
+                entry["sha256"] = ClaudeSessionShelf.Hash(RecordPath(account, id));
+            WriteLedger();
         }
 
         /// <summary>The pin list emptied, as an app update once did.</summary>

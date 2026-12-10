@@ -20,7 +20,7 @@ Screenshots use synthetic accounts and usage. This is an unofficial community pr
 
 ## Widget
 
-The widget appears while Codex Desktop is running and hides when Codex exits, another app is fullscreen, or Taerim OS shows the same usage in its own HUD (one face on the taskbar is enough; the widget goes on with everything else, session lists included). Drag it to move; double-click to refresh; right-click for account management, display choices, language and other controls. Its hover details stay in place while you read and never take keyboard focus.
+The widget appears while Codex Desktop is running and hides when Codex exits, another app is fullscreen, or Taerim OS shows the same usage in its own HUD (one face on the taskbar is enough; the widget goes on with everything else, session lists included). Once that HUD has shown on a PC it is the usage display there, so the widget's face stays away while Taerim OS restarts or is closed; untick **Show usage in the Taerim OS HUD** in its menu to have the face back whenever the HUD is away. Drag it to move; double-click to refresh; right-click for account management, display choices, language and other controls. Its hover details stay in place while you read and never take keyboard focus.
 
 Choose **Claude display → All models · weekly remaining / Fable · weekly remaining** to change the right-hand number. This changes the display immediately without requesting usage. A new installation starts with all-model weekly; existing installations keep Fable until you choose otherwise. If the selected limit is absent or has passed its reset, the number is **—**. It never silently substitutes another limit. Turning Claude off leaves a single Codex panel and stops Claude usage requests.
 
