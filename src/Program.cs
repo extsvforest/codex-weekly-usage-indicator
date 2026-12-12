@@ -206,7 +206,13 @@ internal sealed class UsageIndicatorForm : Form
             _toolTip.TrackHover(this);
         }
 
-        _pollTimer.Tick += async (_, _) => { _claudeFollower?.Ensure(); await RefreshUsageAsync(); };
+        _pollTimer.Tick += async (_, _) =>
+        {
+            if (_engineStopping) return;
+            _claudeFollower?.Ensure();
+            if (_engine is not null) PollClaude();
+            if (_codexWasRunning) await RefreshUsageAsync();
+        };
         _codexStateTimer.Tick += (_, _) =>
         {
             if (_engineStopping)
@@ -277,6 +283,9 @@ internal sealed class UsageIndicatorForm : Form
         {
             _engine.Start(this, ShowAccountManager, _claudeAccounts, StopEngine);
             if (!_previewMode) StartServices(openAccounts: false);
+            // The OS owns this timer, independently of the Codex Desktop host and its login transactions.
+            _pollTimer.Start();
+            PollClaude();
             UpdateToolTip();
         }));
         Application.Run();
@@ -612,11 +621,20 @@ internal sealed class UsageIndicatorForm : Form
         {
             if (_codexWasRunning)
             {
-                _pollTimer.Stop();
+                _codexWasRunning = false;
+                if (_engine is null) _pollTimer.Stop();
+                else
+                {
+                    // Ignore any late answer from this run, even if Desktop reopens under another account.
+                    _accountGeneration++;
+                    _helperIdentityKey = null;
+                    _codexSnapshot = null;
+                    _codexError = null; _codexFailure = null;
+                    UpdateToolTip();
+                }
                 _codexClient.Pause();
             }
 
-            _codexWasRunning = false;
             if (Visible) Hide();
             return;
         }
@@ -627,7 +645,7 @@ internal sealed class UsageIndicatorForm : Form
             _codexClient.Resume();
             if (_engine is null) EnsurePositionInitialized();
             _ = RefreshUsageAsync(force: true);
-            _pollTimer.Start();
+            if (_engine is null) _pollTimer.Start();
         }
         if (_engine is not null) return;
 
@@ -665,6 +683,19 @@ internal sealed class UsageIndicatorForm : Form
         }
     }
 
+    // Both the standalone poll and the hidden engine use the same selected profile, per-account interval
+    // and identity checks as the native manager. A slow read never holds up Codex or starts a second read.
+    private void PollClaude()
+    {
+        if (!_showClaude)
+        {
+            _claudeUsage = null;
+            _claudeError = null; _claudeFailure = null;
+            return;
+        }
+        if (_claudeRefresh is not { IsCompleted: false }) _claudeRefresh = RefreshClaudeAndShowAsync();
+    }
+
     private async Task RefreshUsageAsync(bool force = false)
     {
         if (_previewMode)
@@ -687,18 +718,7 @@ internal sealed class UsageIndicatorForm : Form
 
         try
         {
-            if (_showClaude)
-            {
-                // A Claude read can take a minute or more (see CommandTimeout). It runs beside the
-                // Codex polls instead of holding them, and a read in flight is not started twice.
-                if (_claudeRefresh is not { IsCompleted: false }) _claudeRefresh = RefreshClaudeAndShowAsync();
-            }
-            else
-            {
-                _claudeUsage = null;
-                _claudeError = null; _claudeFailure = null;
-            }
-
+            if (_engine is null) PollClaude();
             await RefreshCodexAsync();
             UpdateToolTip();
         }
@@ -745,12 +765,13 @@ internal sealed class UsageIndicatorForm : Form
         try
         {
             selected = _claudeAccounts?.SelectionKey;
-            if (selected is null || _claudeAccounts?.LastUsage(selected)?.LastUpdatedAt != usage?.LastUpdatedAt)
-                usage = null;
+            var current = selected is null ? null : _claudeAccounts?.LastUsage(selected);
+            // A concurrent manual read can mark the same observation stale, or invalidate it altogether.
+            usage = current?.LastUpdatedAt == usage?.LastUpdatedAt ? current : null;
         }
         catch { /* Unavailable identity withholds the HUD number. */ }
-        _engine.Publish(active, _accountBusy || _codexError is not null, selected,
-            _showClaude && error is null ? usage : null, _claudeShelf?.Status);
+        _engine.Publish(active, !_codexWasRunning || _accountBusy || _codexSnapshot is null || _codexError is not null,
+            selected, _showClaude && error is null ? usage : null, _claudeShelf?.Status, _showClaude);
     }
 
     private async Task RefreshCodexAsync()
@@ -780,13 +801,26 @@ internal sealed class UsageIndicatorForm : Form
             if (identity is not null && identity != _accountStore.GetCurrentIdentity().Key) return;
             _codexSnapshot = snapshot;
             _codexError = null; _codexFailure = null;
-            if (identity is not null && snapshot is not null) _accountStore.SaveUsage(identity, snapshot);
+            if (identity is not null && snapshot is not null) SaveCodexUsage(identity, snapshot);
         }
         catch (Exception ex)
         {
             if (generation != _accountGeneration || _accountBusy) return;
             _codexFailure = ex; _codexError = FriendlyCodexError(ex);
         }
+    }
+
+    private void SaveCodexUsage(string identity, UsageSnapshot usage)
+    {
+        var saving = DateTimeOffset.UtcNow;
+        _accountStore.SaveUsage(identity, usage);
+        if (_engine is null) return;
+
+        // SaveUsage can decline a write during a transaction or identity change. Never promote another
+        // account's old observation simply because a later read of the list sees it as active.
+        var active = _accountStore.ListAccounts().SingleOrDefault(a => a.IsActive);
+        if (active is not null && _accountStore.GetSavedIdentity(active.Id).Key != identity) active = null;
+        _engine.ConfirmCodexRead(active, usage, saving);
     }
 
     // Opening the window reads nothing; its pages show the values last seen until a query is asked for.
@@ -821,6 +855,8 @@ internal sealed class UsageIndicatorForm : Form
         if (_helperIdentityKey != identity)
         {
             await _codexClient.SuspendAsync();
+            if (_engine is not null && (generation != _accountGeneration || !_codexWasRunning || _accountBusy))
+                throw new InvalidOperationException("현재 계정이 변경되었습니다. 목록을 갱신한 뒤 다시 조회하세요.");
             _codexClient.Resume();
             _helperIdentityKey = identity;
         }
@@ -828,7 +864,7 @@ internal sealed class UsageIndicatorForm : Form
         if (!result.IsChatGpt || generation != _accountGeneration || _accountBusy ||
             _accountStore.GetCurrentIdentity().Key != identity)
             throw new InvalidOperationException("조회 중 현재 계정이 변경되었습니다. 목록을 갱신한 뒤 다시 조회하세요.");
-        _accountStore.SaveUsage(identity, result.Usage);
+        SaveCodexUsage(identity, result.Usage);
         _codexSnapshot = result.Usage; _codexError = null; _codexFailure = null;
         UpdateToolTip(); Invalidate();
     }
@@ -837,7 +873,8 @@ internal sealed class UsageIndicatorForm : Form
     {
         _accountBusy = true;
         _accountGeneration++;
-        _pollTimer.Stop();
+        if (_engine is null) _pollTimer.Stop();
+        else UpdateToolTip();
         await _codexClient.SuspendAsync();
     }
 

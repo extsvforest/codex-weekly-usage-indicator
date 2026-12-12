@@ -36,6 +36,30 @@ internal static class ClaudeControllerTests
             "the verified page reads only the account not yet seen");
         await ThrowsAsync<TaerimRequestException>(() => TaerimAccounts.ReadClaudeAsync(fixture.Controller, "absent", default));
         Check(fixture.SourceCalls == 2 && fixture.Store.SelectedProfileId == "default", "an unknown row never changes selection");
+
+        using var concurrent = new Fixture();
+        var controller = concurrent.Controller;
+        var next = concurrent.AddAccount("Next", "next@example.test");
+        concurrent.SourceHold = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var poll = controller.ReadUsageAsync(null, default);
+        await WaitUntilAsync(() => concurrent.InFlight == 1, "the selected profile's background poll");
+        var manual = TaerimAccounts.ReadClaudeAsync(controller, "default", default);
+        await controller.SelectAsync(next, default);
+        concurrent.SourceHold.SetResult();
+        var earlier = await poll;
+        var earlierRow = await manual;
+        Check(earlierRow.Claude["default"] == earlier && concurrent.SourceCalls == 1 &&
+            controller.SelectionKey == next.Id && controller.LastUsage(next.Id) is null,
+            "an overlapping manual read follows its original row, never the newly selected profile");
+
+        var fresh = await controller.ReadUsageAsync(null, default);
+        concurrent.Clock.Now += TimeSpan.FromMinutes(11);
+        concurrent.UsageFailure = new IOException("temporary fixture error");
+        var fallback = await controller.ReadUsageAsync(null, default);
+        var retry = await TaerimAccounts.ReadClaudeAsync(controller, next.Id, default);
+        Check(fallback.IsStale && fallback.LastUpdatedAt == fresh.LastUpdatedAt && retry.Claude[next.Id] == fallback
+            && retry.Errors.Count > 0 && concurrent.SourceCalls == 3 && controller.SelectionKey == next.Id,
+            "a manual read during backoff cannot renew a stale observation or change the selected profile");
     }
 
     private static async Task AccountIntervalsUseVerifiedIdentityAsync()

@@ -13,6 +13,7 @@ internal sealed class TaerimEngine
     private readonly CancellationTokenSource _closing = new();
     private Task? _refresh;
     private State? _last;
+    private string? _confirmedCodexId;
 
     internal TaerimEngine() : this(new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false)),
         new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true }) { }
@@ -31,15 +32,22 @@ internal sealed class TaerimEngine
     }
 
     private sealed record State(bool CodexBlocked, string? CodexActiveId, string? CodexObservedAt,
-        bool ClaudeBlocked, bool ClaudeStale, string? ClaudeProfileId, string? ClaudeObservedAt, string? ShelfWarning)
+        bool ClaudeBlocked, bool ClaudeStale, string? ClaudeProfileId, string? ClaudeObservedAt, string? ShelfWarning,
+        bool ClaudeAutoEnabled)
     {
         public string Event => "usageChanged";
+    }
+
+    internal void ConfirmCodexRead(SavedCodexAccount? active, UsageSnapshot usage, DateTimeOffset saving)
+    {
+        _confirmedCodexId = active is { IsActive: true } && active.ObservedAt >= saving && active.Usage == usage
+            ? active.Id : null;
     }
 
     // Only the widget's UI thread publishes. Timer ticks, identical cached results and reading the snapshot
     // do not notify the host. A failed poll, a new observation, an identity gate or a shelf warning can.
     internal void Publish(SavedCodexAccount? active, bool codexBlocked, string? profileId, ClaudeUsageResult? usage,
-        ClaudeShelfStatus? shelf)
+        ClaudeShelfStatus? shelf, bool claudeAutoEnabled)
     {
         var warning = shelf switch
         {
@@ -48,9 +56,10 @@ internal sealed class TaerimEngine
             { Unreviewed: not null } => "unreviewed",
             _ => null
         };
-        var state = new State(codexBlocked || active is null, active?.Id, active?.ObservedAt?.ToString("O"),
+        if (codexBlocked || active?.Id != _confirmedCodexId) _confirmedCodexId = null;
+        var state = new State(_confirmedCodexId is null, active?.Id, active?.ObservedAt?.ToString("O"),
             profileId is null || usage is null, usage is { IsStale: true }, profileId,
-            usage?.LastUpdatedAt.ToString("O"), warning);
+            usage?.LastUpdatedAt.ToString("O"), warning, claudeAutoEnabled);
         if (state == _last) return;
         _last = state;
         Emit(state);

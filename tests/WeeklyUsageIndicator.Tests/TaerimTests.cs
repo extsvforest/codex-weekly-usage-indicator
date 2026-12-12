@@ -8,10 +8,36 @@ internal static class TaerimTests
     {
         SavedAndVerifiedObservations();
         ReadOnlyCache();
+        CodexIdentityChanges();
         await EngineAsync();
         await HiddenOwnerAsync();
         await ClaudeControllerTests.TaerimSharedControllerAsync();
         await WslCodexTests.TaerimSwitchAsync();
+    }
+
+    private static void CodexIdentityChanges()
+    {
+        using var output = new StringWriter();
+        var engine = new TaerimEngine(TextReader.Null, output);
+        var now = DateTimeOffset.UtcNow;
+        var usage = new UsageSnapshot(35, now.AddDays(1), 10080, "codex");
+        var active = new SavedCodexAccount("first", "First", "masked", true, usage, now);
+        void Publish(bool blocked = false) => engine.Publish(active, blocked, null, null, null, true);
+        engine.ConfirmCodexRead(active, usage, now);
+        Publish();
+        active = active with { Id = "second", ObservedAt = now.AddDays(-1) };
+        Publish(); // External switch to a saved account that happens to have the same percentage.
+        engine.ConfirmCodexRead(active, usage, now);
+        Publish(); // Declined save must not make the old reading current.
+        active = active with { ObservedAt = now.AddSeconds(1) };
+        engine.ConfirmCodexRead(active, usage, now);
+        Publish();
+        Publish(blocked: true); // Desktop exits.
+        Publish(); // No new poll since reopening.
+        var blocked = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonSerializer.Deserialize<JsonElement>(line).GetProperty("codexBlocked").GetBoolean());
+        Check(blocked.SequenceEqual(new[] { false, true, false, true }),
+            "external switches and restarts withhold saved values until the new account has a verified read");
     }
 
     private static void ReadOnlyCache()
@@ -112,10 +138,10 @@ internal static class TaerimTests
         var observed = DateTimeOffset.UtcNow;
         var usage = new ClaudeUsageResult(new(null, new(25, null), null), observed, null, false);
         var active = new SavedCodexAccount("active", "Hidden", "masked", true, null, observed);
-        engine.Publish(active, false, "selected", usage, null);
-        engine.Publish(active, false, "selected", usage, null);
-        engine.Publish(active with { ObservedAt = observed.AddMinutes(1) }, false, "selected", usage with { IsStale = true }, null);
-        engine.Publish(active, true, "different", null, ClaudeShelfStatus.Initial with { Damaged = "private-value" });
+        engine.Publish(active, false, "selected", usage, null, true);
+        engine.Publish(active, false, "selected", usage, null, true);
+        engine.Publish(active with { ObservedAt = observed.AddMinutes(1) }, false, "selected", usage with { IsStale = true }, null, true);
+        engine.Publish(active, true, "different", null, ClaudeShelfStatus.Initial with { Damaged = "private-value" }, true);
         var opens = 0;
         var reads = 0;
         var closed = false;
@@ -153,6 +179,8 @@ internal static class TaerimTests
                 owner.RunEngine();
                 Check(!shown && owner.IsDisposed && output.ToString().Contains("usageChanged"),
                     "a hidden UI thread publishes initial state and exits on EOF without a widget window");
+                PollWithoutCodex(enabled: false);
+                PollWithoutCodex(enabled: true);
                 foreach (var scale in new[] { 50, 100, 200 })
                 {
                     using var image = TaerimHudFace.Render(new([new("codex", 0), new("claude", null), new("agy", 100)],
@@ -166,5 +194,51 @@ internal static class TaerimTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         await done.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    }
+
+    private sealed class Pipe : TextReader
+    {
+        internal readonly TaskCompletionSource<string?> Eof = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override Task<string?> ReadLineAsync() => Eof.Task;
+    }
+
+    private sealed class Source : TimeProvider, IClaudeUsageSource
+    {
+        internal int Reads;
+        internal DateTimeOffset Now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
+        public Task<ClaudeUsageSnapshot> ReadAsync(CancellationToken token)
+        {
+            Reads++;
+            return Task.FromResult(new ClaudeUsageSnapshot(null, new(25, Now.AddDays(1)), null));
+        }
+    }
+
+    // Preview supplies no account store, Desktop probe or real CLI. Drive the actual engine timer on its UI thread.
+    private static void PollWithoutCodex(bool enabled)
+    {
+        var source = new Source();
+        using var input = new Pipe();
+        using var output = new StringWriter();
+        using var owner = new UsageIndicatorForm(previewMode: true, claudeClient: new ClaudeUsageClient(source, source),
+            engine: new TaerimEngine(input, output));
+        FieldInfo Field(string name) => typeof(UsageIndicatorForm).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!;
+        Field("_showClaude").SetValue(owner, enabled);
+        var timer = (System.Windows.Forms.Timer)Field("_pollTimer").GetValue(owner)!;
+        timer.Interval = 20;
+        var reads = new List<int>();
+        timer.Tick += (_, _) =>
+        {
+            reads.Add(source.Reads);
+            if (reads.Count == 1) source.Now += TimeSpan.FromMinutes(9);
+            if (reads.Count == 2) source.Now += TimeSpan.FromMinutes(1);
+            if (reads.Count >= 3) input.Eof.TrySetResult(null);
+        };
+        owner.RunEngine();
+        Check(reads.Take(3).SequenceEqual(enabled ? new[] { 1, 1, 2 } : new[] { 0, 0, 0 }),
+            "the OS polls Claude independently of Codex, respecting opt-out and the ten-minute interval");
+        var state = JsonSerializer.Deserialize<JsonElement>(output.ToString().Split('\n')[0]);
+        Check(state.GetProperty("codexBlocked").GetBoolean() && state.GetProperty("claudeAutoEnabled").GetBoolean() == enabled,
+            "the host can distinguish disabled polling from a missing observation");
     }
 }
