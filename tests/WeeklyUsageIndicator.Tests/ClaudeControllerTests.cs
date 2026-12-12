@@ -23,6 +23,21 @@ internal static class ClaudeControllerTests
         await DisposalCancelsWaitersWithoutDisposingTheirGateAsync();
     }
 
+    internal static async Task TaerimSharedControllerAsync()
+    {
+        using var fixture = new Fixture();
+        var widget = await fixture.Controller.ReadUsageAsync(null, default);
+        var one = await TaerimAccounts.ReadClaudeAsync(fixture.Controller, "default", default);
+        Check(fixture.SourceCalls == 1 && one.Claude["default"] == widget && !one.FullClaude,
+            "a manual row read reuses the widget's interval and does not certify a batch");
+        fixture.AddAccount("Another", "another@example.test");
+        var all = await TaerimAccounts.ReadClaudeAsync(fixture.Controller, null, default);
+        Check(fixture.SourceCalls == 2 && all.Claude.Count == 2 && all.FullClaude && all.Errors.Count == 0,
+            "the verified page reads only the account not yet seen");
+        await ThrowsAsync<TaerimRequestException>(() => TaerimAccounts.ReadClaudeAsync(fixture.Controller, "absent", default));
+        Check(fixture.SourceCalls == 2 && fixture.Store.SelectedProfileId == "default", "an unknown row never changes selection");
+    }
+
     private static async Task AccountIntervalsUseVerifiedIdentityAsync()
     {
         using var fixture = new Fixture();

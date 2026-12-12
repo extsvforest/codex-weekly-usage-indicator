@@ -78,6 +78,12 @@ internal sealed class ClaudeUsageFileCacheStore
         lock (_gate) return Read().FirstOrDefault(stored => stored.Entry.ProfileKey == profileKey)?.Entry;
     }
 
+    // A second process inspecting saved values must not delete a file it cannot parse or open.
+    internal ClaudeUsageCacheEntry? Peek(string profileKey)
+    {
+        lock (_gate) return Read(cleanInvalid: false).FirstOrDefault(stored => stored.Entry.ProfileKey == profileKey)?.Entry;
+    }
+
     /// <summary>Ends recovery use of every key of <paramref name="profileId"/>; the last values stay for display.</summary>
     internal void EndRecovery(string profileId) => Update(entries =>
     {
@@ -138,7 +144,7 @@ internal sealed class ClaudeUsageFileCacheStore
             .ToList();
     }
 
-    private List<StoredEntry> Read()
+    private List<StoredEntry> Read(bool cleanInvalid = true)
     {
         try
         {
@@ -146,6 +152,7 @@ internal sealed class ClaudeUsageFileCacheStore
             if (!info.Exists) return [];
             if (info.Length > MaxFileBytes)
             {
+                if (!cleanInvalid) throw new InvalidDataException();
                 Delete();
                 return [];
             }
@@ -173,6 +180,7 @@ internal sealed class ClaudeUsageFileCacheStore
             // A single recovery snapshot written before values were kept per account.
             if (TryReadEntry(root, out var legacy)) return Kept([new StoredEntry(legacy!, Recovery: true)]);
 
+            if (!cleanInvalid) throw new InvalidDataException();
             Delete();
             return [];
         }
@@ -183,6 +191,7 @@ internal sealed class ClaudeUsageFileCacheStore
         }
         catch (Exception exception) when (IsRecoverableFileError(exception))
         {
+            if (!cleanInvalid) throw;
             Delete();
             return [];
         }

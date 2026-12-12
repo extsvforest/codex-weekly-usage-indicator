@@ -9,9 +9,15 @@ namespace WeeklyUsageIndicator;
 
 internal static class Program
 {
+    internal const string InstanceName = @"Local\CodexWeeklyUsageIndicator";
+    internal const string OpenAccountsName = @"Local\CodexWeeklyUsageIndicator.OpenAccounts";
+
     [STAThread]
     private static int Main(string[] args)
     {
+        // The OS display and JSON helpers do not own polling. Only the engine shares the widget's singleton.
+        if (TaerimSidecar.TryHandle(args, out var sidecarExit)) return sidecarExit;
+        var engine = args is ["--taerim-engine"];
         // A read-only planning command for the claude-session-sync skill: no window, no single-instance claim.
         if (args.Length > 0 && args[0].Equals(ClaudeSessionSync.CommandFlag, StringComparison.OrdinalIgnoreCase))
             return ClaudeSessionSync.RunCommand(args[1..]);
@@ -24,13 +30,14 @@ internal static class Program
 
         using var singleInstance = new Mutex(
             initiallyOwned: true,
-            name: @"Local\CodexWeeklyUsageIndicator",
+            name: InstanceName,
             createdNew: out var isFirstInstance);
         if (!isFirstInstance)
         {
+            if (engine) return TaerimEngine.AlreadyRunning;
             if (openAccounts)
             {
-                using var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\CodexWeeklyUsageIndicator.OpenAccounts");
+                using var signal = new EventWaitHandle(false, EventResetMode.AutoReset, OpenAccountsName);
                 signal.Set();
             }
             return 0;
@@ -41,7 +48,12 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         if (!previewMode) UiText.SetLanguage(IndicatorSettingsStore.LoadLanguage());
-        Application.Run(new UsageIndicatorForm(previewMode, openAccounts));
+        if (engine)
+        {
+            using var owner = new UsageIndicatorForm(previewMode: false, engine: new TaerimEngine());
+            owner.RunEngine();
+        }
+        else Application.Run(new UsageIndicatorForm(previewMode, openAccounts));
         GC.KeepAlive(singleInstance);
         return 0;
     }
@@ -120,12 +132,16 @@ internal sealed class UsageIndicatorForm : Form
     private long _accountGeneration;
     private readonly CancellationTokenSource _claudeLifetime = new();
     private string? _helperIdentityKey;
-    private readonly EventWaitHandle _openAccountsSignal = new(false, EventResetMode.AutoReset, @"Local\CodexWeeklyUsageIndicator.OpenAccounts");
+    private readonly EventWaitHandle _openAccountsSignal = new(false, EventResetMode.AutoReset, Program.OpenAccountsName);
+    private readonly TaerimEngine? _engine;
+    private bool _engineStopping;
     private Point _dragCursorStart;
     private Point _dragFormStart;
 
-    public UsageIndicatorForm(bool previewMode, bool openAccounts = false, ClaudeUsageClient? claudeClient = null)
+    public UsageIndicatorForm(bool previewMode, bool openAccounts = false, ClaudeUsageClient? claudeClient = null,
+        TaerimEngine? engine = null)
     {
+        _engine = engine;
         _previewMode = previewMode;
         _claudeClient = claudeClient ?? (previewMode ? new ClaudeUsageClient(new ClaudeCodeUsageSource(), TimeProvider.System) : null);
         if (!previewMode && claudeClient is null)
@@ -177,24 +193,31 @@ internal sealed class UsageIndicatorForm : Form
         Text = UiText.T("Codex 및 Claude 사용량");
         AccessibleName = UiText.T("Codex 및 Claude 사용량 인디케이터");
 
-        BuildContextMenu();
-        _contextMenu.Opening += (_, _) => { if (_languageMenu is not null) _languageMenu.Enabled = CanChangeLanguage; };
-        _accountTray = new NotifyIcon { Icon = SystemIcons.Application, Text = UiText.T("Codex 사용량 · 계정 관리"), ContextMenuStrip = _contextMenu, Visible = !previewMode };
-        _accountTray.DoubleClick += (_, _) => ShowAccountManager();
-        // The window is layered and never gets a paint message for what it shows: every request to repaint is answered
-        // by composing the face again.
-        Invalidated += (_, _) => { if (IsHandleCreated) Present(); };
-        LocationChanged += (_, _) => UpdateGround();
-        _toolTip.SetHoverText(UiText.T("Codex 및 Claude 사용량을 불러오는 중…"));
-        _toolTip.TrackHover(this);
+        if (_engine is null)
+        {
+            BuildContextMenu();
+            _contextMenu.Opening += (_, _) => { if (_languageMenu is not null) _languageMenu.Enabled = CanChangeLanguage; };
+            _accountTray = new NotifyIcon { Icon = SystemIcons.Application, Text = UiText.T("Codex 사용량 · 계정 관리"), ContextMenuStrip = _contextMenu, Visible = !previewMode };
+            _accountTray.DoubleClick += (_, _) => ShowAccountManager();
+            // The layered window receives no paint messages. Compose the face again for every repaint.
+            Invalidated += (_, _) => { if (IsHandleCreated) Present(); };
+            LocationChanged += (_, _) => UpdateGround();
+            _toolTip.SetHoverText(UiText.T("Codex 및 Claude 사용량을 불러오는 중…"));
+            _toolTip.TrackHover(this);
+        }
 
         _pollTimer.Tick += async (_, _) => { _claudeFollower?.Ensure(); await RefreshUsageAsync(); };
         _codexStateTimer.Tick += (_, _) =>
         {
+            if (_engineStopping)
+            {
+                if (_accountManager is not { IsOperationInProgress: true }) Close();
+                return;
+            }
             if (_openAccountsSignal.WaitOne(0)) ShowAccountManager();
             SyncCodexVisibility();
             // A taskbar that hides, shows or changes its mode moves no window of ours.
-            UpdateGround();
+            if (_engine is null) UpdateGround();
         };
         Shown += (_, _) =>
         {
@@ -206,16 +229,7 @@ internal sealed class UsageIndicatorForm : Form
                 return;
             }
 
-            if (_accountStore.HasPendingRecovery || _accountStore.HasPendingEnvironmentSwitch)
-            {
-                _accountBusy = true;
-                ShowAccountManager();
-            }
-            else if (_accountStore.HasPendingUsageQuery) ShowAccountManager();
-            SyncCodexVisibility();
-            _codexStateTimer.Start();
-            _claudeShelf?.Start();
-            if (openAccounts) ShowAccountManager();
+            StartServices(openAccounts);
         };
 
         MouseEnter += (_, _) => { _isHovered = true; UpdateToolTip(); Invalidate(); };
@@ -250,6 +264,41 @@ internal sealed class UsageIndicatorForm : Form
             _openAccountsSignal.Dispose();
             _accountManager?.Close();
         };
+    }
+
+    // Keep the normal UI thread, timers, Claude account follower and shelf. The form owns a handle for
+    // BeginInvoke, but never becomes visible. Only an explicit request may open the native account manager.
+    internal void RunEngine()
+    {
+        if (_engine is null) throw new InvalidOperationException();
+        FormClosed += (_, _) => Application.ExitThread();
+        _ = Handle;
+        BeginInvoke((Action)(() =>
+        {
+            _engine.Start(this, ShowAccountManager, _claudeAccounts, StopEngine);
+            if (!_previewMode) StartServices(openAccounts: false);
+            UpdateToolTip();
+        }));
+        Application.Run();
+    }
+
+    private void StartServices(bool openAccounts)
+    {
+        _accountBusy = _accountStore.HasPendingRecovery || _accountStore.HasPendingEnvironmentSwitch;
+        if (openAccounts || _engine is null && (_accountBusy || _accountStore.HasPendingUsageQuery))
+            ShowAccountManager();
+        SyncCodexVisibility();
+        _codexStateTimer.Start();
+        _claudeShelf?.Start();
+    }
+
+    private void StopEngine()
+    {
+        _engineStopping = true;
+        _pollTimer.Stop();
+        // The manager cancels queries on close, but lets a sign-in or switch finish safely.
+        if (_accountManager is { IsOperationInProgress: true }) _accountManager.Close();
+        if (_accountManager is not { IsOperationInProgress: true }) Close();
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -557,7 +606,7 @@ internal sealed class UsageIndicatorForm : Form
 
     private void SyncCodexVisibility()
     {
-        if (_accountBusy || _accountStore.HasPendingRecovery) return;
+        if (_engineStopping || _accountBusy || _accountStore.HasPendingRecovery) return;
         var codexIsRunning = _codexStateReader.IsRunning();
         if (!codexIsRunning)
         {
@@ -576,10 +625,11 @@ internal sealed class UsageIndicatorForm : Form
         {
             _codexWasRunning = true;
             _codexClient.Resume();
-            EnsurePositionInitialized();
+            if (_engine is null) EnsurePositionInitialized();
             _ = RefreshUsageAsync(force: true);
             _pollTimer.Start();
         }
+        if (_engine is not null) return;
 
         // Taerim OS shows this usage in a HUD of its own, and one face on the taskbar is enough: the widget steps aside
         // and goes on with everything else, sessions included (the user had turned the widget off over the double,
@@ -625,7 +675,8 @@ internal sealed class UsageIndicatorForm : Form
             Invalidate();
             return;
         }
-        if (_accountBusy || _accountStore.HasPendingRecovery) return;
+        if (_engineStopping || _accountBusy || _accountStore.HasPendingRecovery ||
+            (_engine is not null && _accountStore.HasPendingEnvironmentSwitch)) return;
         if (!_previewMode && !_codexWasRunning) return;
         if (_isRefreshing && !force) return;
         if (_isRefreshing) return;
@@ -674,11 +725,32 @@ internal sealed class UsageIndicatorForm : Form
             catch (AccountStoreBusyException) { }
             catch (Exception) { }
         }
+        if (_engine is not null)
+        {
+            NotifyEngine(accounts.SingleOrDefault(a => a.IsActive));
+            return;
+        }
         string? claudeLabel = null;
         try { claudeLabel = _claudeAccounts?.SelectedProfile.Label; } catch { }
         var (claudeUsage, claudeError) = ClaudeDisplay();
         _toolTip.SetHoverText(BuildTooltipText(_codexSnapshot, claudeUsage, _codexError, claudeError,
             _showClaude, _combinedUsage, accounts.FirstOrDefault(a => a.IsActive)?.Label, _claudeMetric, claudeLabel));
+    }
+
+    private void NotifyEngine(SavedCodexAccount? active)
+    {
+        if (_engine is null || _engineStopping) return;
+        var (usage, error) = ClaudeDisplay();
+        string? selected = null;
+        try
+        {
+            selected = _claudeAccounts?.SelectionKey;
+            if (selected is null || _claudeAccounts?.LastUsage(selected)?.LastUpdatedAt != usage?.LastUpdatedAt)
+                usage = null;
+        }
+        catch { /* Unavailable identity withholds the HUD number. */ }
+        _engine.Publish(active, _accountBusy || _codexError is not null, selected,
+            _showClaude && error is null ? usage : null, _claudeShelf?.Status);
     }
 
     private async Task RefreshCodexAsync()
@@ -777,6 +849,7 @@ internal sealed class UsageIndicatorForm : Form
         _codexError = null; _codexFailure = null;
         _codexWasRunning = false;
         if (!_accountBusy) SyncCodexVisibility();
+        if (_engine is not null) UpdateToolTip();
         Invalidate();
     }
 
@@ -855,6 +928,7 @@ internal sealed class UsageIndicatorForm : Form
         }
         _claudeFollower?.OnStatusChanged();
         UpdateAppMismatch();
+        if (_engine is not null) UpdateToolTip();
     }
 
     private void UpdateAppMismatch()

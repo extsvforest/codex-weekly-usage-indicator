@@ -32,6 +32,7 @@ if (args.Contains("--widget-face-preview")) { WidgetFaceTests.Preview(args); ret
 if (args.Contains("--widget-native-preview")) { await WidgetFaceTests.NativePreview(args); return; }
 if (args.Contains("--widget-face-tests")) { await WidgetFaceTests.RunAsync(); Console.WriteLine("PASS: widget face"); return; }
 if (args.Contains("--widget-scale-tests")) { await WidgetScaleTests.RunAsync(); Console.WriteLine("PASS: widget scale"); return; }
+if (args.Contains("--taerim-tests")) { await TaerimTests.RunAsync(); Console.WriteLine("PASS: Taerim integration"); return; }
 if (args.Contains("--antigravity-tests")) { await AntigravityTests.RunAsync(); Console.WriteLine("PASS: Antigravity usage"); return; }
 if (args.Contains("--antigravity-live-check")) { await AntigravityTests.LiveCheckAsync(); return; }
 if (args.Contains("--claude-menu-smoke")) { await ClaudeAccountMenuSmoke.RunAsync(); return; }
@@ -75,6 +76,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("stable light tooltip hover, placement and focus", UsageTooltipHoverSmoke.RunAsync),
     ("widget face: gauges, grounds and states", WidgetFaceTests.RunAsync),
     ("widget scale: placement, menu and the size window", WidgetScaleTests.RunAsync),
+    ("Taerim engine, account observations and linked switching", TaerimTests.RunAsync),
     ("Antigravity usage: report, account, store and one read at a time", AntigravityTests.RunAsync),
     ("Claude weekly metric, independent expiry and profile cache", ClaudeMetricTests.RunAll),
     ("Claude official profile identity, link-free profiles and junction-only retirement", ClaudeProfileTests.RunAsync),

@@ -120,6 +120,50 @@ shutil.rmtree = lambda path: None
         ReplySurvivesInputErasure();
     }
 
+    internal static async Task TaerimSwitchAsync()
+    {
+        foreach (var verify in new[] { true, false })
+        {
+            using var fixture = new Fixture();
+            var home = Directory.CreateDirectory(Path.Combine(fixture.Root, "windows")).FullName;
+            var store = new CodexAccountStore(fixture.Root, home);
+            File.WriteAllBytes(Path.Combine(home, "auth.json"), Auth("one", "windows-one"));
+            var source = store.RegisterCurrent("Source");
+            var path = Path.Combine(home, "other.json");
+            File.WriteAllBytes(path, Auth("two", "windows-two"));
+            var target = store.ImportLoginFile(path, "Destination");
+            new WslCodexConnections(fixture.Root).SetEnabled(fixture.Target, true);
+            Task<SavedCodexAccount> Switch() => TaerimAccounts.SwitchAsync(store, fixture.Service, target.Id, () => { }, default);
+            await Fails(Switch);
+            Check(store.ListAccounts().Single(a => a.IsActive).Id == source.Id, "no Windows-only fallback for a missing linked target");
+            await fixture.Service.CaptureCurrentAsync(fixture.Target, source.Id, Key("one"), default);
+            fixture.Bridge.Live = Auth("two", "linux-two");
+            await fixture.Service.CaptureCurrentAsync(fixture.Target, target.Id, Key("two"), default);
+            fixture.Bridge.Live = Auth("one", "linux-one");
+            using (AccountOperationLease.Acquire(fixture.Root)) await Fails(Switch);
+            await Fails(() => TaerimAccounts.SwitchAsync(store, fixture.Service, target.Id,
+                () => throw new InvalidOperationException(), default));
+            Check(fixture.Bridge.ReplaceCalls == 0 && store.GetCurrentIdentity().Key == Key("one"),
+                "a busy operation or stopped-writer check prevents both writes");
+            fixture.Bridge.Verify = verify;
+            if (verify)
+            {
+                var active = await Switch();
+                Check(active.Id == target.Id && active.IsActive && !TaerimAccounts.RecoveryRequired(store)
+                    && fixture.Bridge.VerifyCalls == 1, "both environments are checked against live state");
+            }
+            else
+            {
+                await Fails(Switch);
+                Check(store.GetCurrentIdentity().Key == Key("two") && TaerimAccounts.RecoveryRequired(store),
+                    "Windows success with a failed WSL verification is a recoverable failure");
+                fixture.Bridge.ThrowOnAnyCall = true;
+                await Fails(Switch);
+                Check(TaerimAccounts.RecoveryRequired(store), "already-active does not bypass a pending journal");
+            }
+        }
+    }
+
     private static async Task LoginProgressIsPrivateAndBoundedAsync()
     {
         const string allowed = "https://auth.openai.com/oauth/authorize?state=fixture-state-do-not-log&code_challenge=fixture";
