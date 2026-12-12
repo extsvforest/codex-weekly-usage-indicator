@@ -386,6 +386,7 @@ internal sealed class TaerimHudForm : Form
     private bool _keepOnTop = true;
     private bool _hideFullscreen = true;
     private bool _wantVisible = true;
+    private readonly Func<IntPtr, bool> _isFullscreen;
     private bool _isHovered;
     private bool _isDragging;
     private bool _movedDuringDrag;
@@ -406,8 +407,9 @@ internal sealed class TaerimHudForm : Form
         }
     }
 
-    public TaerimHudForm()
+    public TaerimHudForm(Func<IntPtr, bool>? isFullscreen = null)
     {
+        _isFullscreen = isFullscreen ?? NativeWindow.IsForegroundWindowFullscreen;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
@@ -465,7 +467,7 @@ internal sealed class TaerimHudForm : Form
         Shown += (_, _) =>
         {
             _toolTip.SetHoverText(_tooltipText);
-            PresentFace();
+            TickWatch(force: true);
             _watchTimer.Start();
             EmitEvent("ready");
             StartStdinLoop();
@@ -565,15 +567,19 @@ internal sealed class TaerimHudForm : Form
         _ = NativeWindow.SetLayeredPicture(Handle, bmp);
     }
 
-    private void TickWatch()
+    private void TickWatch(bool force = false)
     {
         if (!IsHandleCreated || IsDisposed) return;
-        var shouldShow = _wantVisible && !(_hideFullscreen && NativeWindow.IsForegroundWindowFullscreen(Handle));
-        if (Visible != shouldShow) Visible = shouldShow;
+        var shouldShow = _wantVisible && !(_hideFullscreen && _isFullscreen(Handle));
+        if (Visible != shouldShow)
+        {
+            Visible = shouldShow;
+            force = true; // Apply topmost and size changes received while hidden.
+        }
         if (shouldShow)
         {
-            if (_keepOnTop) _ = NativeWindow.TrySetTopMost(Handle, true);
-            PresentFace(force: false);
+            if (_keepOnTop || force) _ = NativeWindow.TrySetTopMost(Handle, _keepOnTop);
+            PresentFace(force);
         }
     }
 
@@ -614,7 +620,7 @@ internal sealed class TaerimHudForm : Form
         });
     }
 
-    private void ApplyCommandLine(string line)
+    internal void ApplyCommandLine(string line)
     {
         try
         {
@@ -700,12 +706,7 @@ internal sealed class TaerimHudForm : Form
                     {
                         Location = ClampPointToMonitor(new Point(patch.X.Value, patch.Y.Value), nextSize);
                     }
-                    Visible = _wantVisible;
-                    if (Visible)
-                    {
-                        _ = NativeWindow.TrySetTopMost(Handle, _keepOnTop);
-                        PresentFace(force: true);
-                    }
+                    TickWatch(force: true);
                 }));
             }
         }

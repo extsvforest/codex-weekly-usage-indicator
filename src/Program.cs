@@ -824,13 +824,23 @@ internal sealed class UsageIndicatorForm : Form
     }
 
     // Opening the window reads nothing; its pages show the values last seen until a query is asked for.
-    private void ShowAccountManager()
+    private bool ShowAccountManager()
     {
-        if (_previewMode) return;
+        if (_previewMode || _engineStopping) return false;
         if (_accountManager is null || _accountManager.IsDisposed)
             _accountManager = CreateAccountManager();
         _accountManager.Show();
+        if (_accountManager.IsDisposed || !_accountManager.IsHandleCreated) return false;
+        if (_accountManager.WindowState == FormWindowState.Minimized)
+            _accountManager.WindowState = FormWindowState.Normal;
+        if (_engine is not null && !NativeWindow.IsShown(_accountManager.Handle))
+        {
+            // STARTF_USESHOWWINDOW can hide the first native ShowWindow even when WinForms thinks it is visible.
+            _accountManager.Hide();
+            _accountManager.Show();
+        }
         _accountManager.Activate();
+        return _accountManager.IsHandleCreated && NativeWindow.IsShown(_accountManager.Handle);
     }
 
     private AntigravitySession? _antigravityAccounts;
@@ -1436,6 +1446,8 @@ internal static class NativeWindow
                 return true;
         return false;
     }
+
+    internal static bool IsShown(IntPtr windowHandle) => IsWindowVisible(windowHandle) && !IsIconic(windowHandle);
 
     public static bool IsForegroundWindowFullscreen(IntPtr ignoredWindowHandle)
     {

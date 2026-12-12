@@ -54,6 +54,7 @@ internal sealed class TaerimEngine
             { Damaged: not null } => "damaged",
             { Problem: ClaudeShelfProblem.Incompatible } => "incompatible",
             { Unreviewed: not null } => "unreviewed",
+            { AppConfirmed: true, PendingForApp: > 0 } => "pending",
             _ => null
         };
         if (codexBlocked || active?.Id != _confirmedCodexId) _confirmedCodexId = null;
@@ -65,7 +66,7 @@ internal sealed class TaerimEngine
         Emit(state);
     }
 
-    internal void Start(Control owner, Action openManager, ClaudeAccountController? accounts, Action close)
+    internal void Start(Control owner, Func<bool> openManager, ClaudeAccountController? accounts, Action close)
     {
         _ = Task.Run(() => ListenAsync(work => owner.BeginInvoke(work), openManager, ReadClaude, close));
 
@@ -81,7 +82,7 @@ internal sealed class TaerimEngine
     }
 
     // Keep listening during a slow manual query, so even an unexpected EOF cancels the read promptly.
-    internal async Task ListenAsync(Action<Action> post, Action openManager,
+    internal async Task ListenAsync(Action<Action> post, Func<bool> openManager,
         Func<string?, CancellationToken, Task<object>> refreshClaude, Action close)
     {
         try
@@ -94,10 +95,20 @@ internal sealed class TaerimEngine
                     using var doc = JsonDocument.Parse(line);
                     var root = doc.RootElement;
                     if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("cmd", out var cmd)) continue;
-                    if (cmd.ValueEquals("openManager")) { post(openManager); continue; }
-                    if (!cmd.ValueEquals("refreshClaude") || !root.TryGetProperty("requestId", out var request)
-                        || request.ValueKind != JsonValueKind.String || !Guid.TryParse(request.GetString(), out _)) continue;
-                    var id = request.GetString()!;
+                    var id = root.TryGetProperty("requestId", out var request) ? request.GetString() : null;
+                    if (request.ValueKind != JsonValueKind.Undefined && !Guid.TryParse(id, out _)) continue;
+                    if (cmd.ValueEquals("openManager"))
+                    {
+                        post(() =>
+                        {
+                            bool ok;
+                            try { ok = openManager(); }
+                            catch (Exception) { ok = false; }
+                            if (id is not null) Emit(new { @event = "openManager", requestId = id, ok });
+                        });
+                        continue;
+                    }
+                    if (!cmd.ValueEquals("refreshClaude") || id is null) continue;
                     string? account = null;
                     if (root.TryGetProperty("account", out var target) && target.ValueKind != JsonValueKind.Null)
                     {

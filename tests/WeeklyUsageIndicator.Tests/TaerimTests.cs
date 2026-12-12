@@ -9,6 +9,8 @@ internal static class TaerimTests
         SavedAndVerifiedObservations();
         ReadOnlyCache();
         CodexIdentityChanges();
+        ShelfWarnings();
+        await ManagerRepliesAsync();
         await EngineAsync();
         await HiddenOwnerAsync();
         await ClaudeControllerTests.TaerimSharedControllerAsync();
@@ -125,6 +127,49 @@ internal static class TaerimTests
             "a provider failure preserves the other providers without forwarding exceptions");
     }
 
+    private static void ShelfWarnings()
+    {
+        using var output = new StringWriter();
+        var engine = new TaerimEngine(TextReader.Null, output);
+        void Publish(ClaudeShelfStatus status) => engine.Publish(null, true, null, null, status, true);
+        var waiting = ClaudeShelfStatus.Initial with
+        {
+            Desktop = ClaudeDesktopRunState.Running,
+            App = new(ClaudeDesktopAccountStatus.SignedIn, "fixture-account", "fixture-org"),
+            AppProfileId = "fixture-profile", PendingForApp = 1
+        };
+        Publish(waiting with { AppProfileId = null });
+        Publish(waiting);
+        Publish(waiting with { PendingForApp = 2 });
+        Publish(waiting with { Problem = ClaudeShelfProblem.Incompatible });
+        Publish(waiting with { PendingForApp = 0 });
+        var warnings = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonSerializer.Deserialize<JsonElement>(line).TryGetProperty("shelfWarning", out var value)
+                ? value.GetString() : null);
+        Check(warnings.SequenceEqual(new[] { null, "pending", "incompatible", null }) && !output.ToString().Contains("fixture-"),
+            "only the confirmed app account can signal pending sessions, with no labels or duplicate warnings");
+    }
+
+    private static async Task ManagerRepliesAsync()
+    {
+        var ids = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid().ToString()).ToArray();
+        using var input = new StringReader(string.Join("\n", ids.Prepend("invalid")
+            .Select(requestId => JsonSerializer.Serialize(new { cmd = "openManager", requestId }))));
+        using var output = new StringWriter();
+        var engine = new TaerimEngine(input, output);
+        var opens = 0;
+        await engine.ListenAsync(work => work(), () => ++opens switch
+        {
+            1 => true, 2 => false, _ => throw new IOException("private-path")
+        }, (_, _) => throw new Exception("unexpected read"), () => { });
+        var replies = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+        Check(opens == 3 && replies.Length == 3 && replies.All(row => row.GetProperty("event").GetString() == "openManager")
+            && replies.Select(row => row.GetProperty("requestId").GetString()).SequenceEqual(ids)
+            && replies.Select(row => row.GetProperty("ok").GetBoolean()).SequenceEqual(new[] { true, false, false })
+            && !output.ToString().Contains("private-path"), "manager replies require a valid request and a visible window");
+    }
+
     private static async Task EngineAsync()
     {
         var name = @"Local\WidgetTest." + Guid.NewGuid().ToString("N");
@@ -145,7 +190,7 @@ internal static class TaerimTests
         var opens = 0;
         var reads = 0;
         var closed = false;
-        await engine.ListenAsync(work => work(), () => opens++, (account, _) =>
+        await engine.ListenAsync(work => work(), () => { opens++; return true; }, (account, _) =>
         {
             Check(account == "selected", "the command keeps its row");
             reads++;
@@ -181,6 +226,7 @@ internal static class TaerimTests
                     "a hidden UI thread publishes initial state and exits on EOF without a widget window");
                 PollWithoutCodex(enabled: false);
                 PollWithoutCodex(enabled: true);
+                FullscreenUpdate();
                 foreach (var scale in new[] { 50, 100, 200 })
                 {
                     using var image = TaerimHudFace.Render(new([new("codex", 0), new("claude", null), new("agy", 100)],
@@ -194,6 +240,21 @@ internal static class TaerimTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         await done.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    }
+
+    private static void FullscreenUpdate()
+    {
+        var checks = 0;
+        using var hud = new TaerimHudForm(_ => { checks++; return true; });
+        _ = hud.Handle;
+        var shown = false;
+        hud.VisibleChanged += (_, _) => shown |= hud.Visible;
+        hud.ApplyCommandLine("""{"cmd":"update","visible":true,"hideFullscreen":true}""");
+        hud.ApplyCommandLine("""{"cmd":"update","gauges":[{"provider":"codex","remaining":30}]}""");
+        System.Windows.Forms.Application.DoEvents();
+        Check(checks == 2 && !shown && !NativeWindow.IsShown(hud.Handle),
+            "an update never flashes the HUD while a fullscreen window is in front");
+        hud.Close();
     }
 
     private sealed class Pipe : TextReader
